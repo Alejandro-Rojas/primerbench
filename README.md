@@ -113,3 +113,17 @@ python3 -m primerbench.report results/gb10-baseline.json results/5090-long-outpu
 ````
 
 Telemetry is summarized per host/GPU over its collection window, not automatically attributed to individual requests. Use separate capture windows and record idle baselines, host clock synchronization, GPU/driver versions and concurrent workloads before drawing performance or efficiency conclusions. Live hardware validation is still required. The HTML report is local and self-contained; review model and host aliases before sharing.
+
+
+### Native NInfer engine metrics (optional)
+
+Enable `--engine-metrics` to capture HTTP `/metrics` snapshots immediately before and after each measured case, excluding smoke and warmup requests from the measured window. No SSH, GPU exporter, or Prometheus installation is needed for this adapter.
+
+```bash
+python3 -m primerbench --config config.local.json --requests 5 \
+  --concurrency 1 --max-tokens 1024 --engine-metrics \
+  --output results/engine-metrics.json --html results/engine-metrics.html
+```
+
+The adapter reads an allowlist of NInfer scalar metrics and reports generation/decode token deltas, prompt cache ratio, speculative draft acceptance ratio, fallback steps, readiness and configured lanes. Counter comparisons require matching server start timestamps and nondecreasing counters; restarted or reset counters are not used to calculate ratios. Missing endpoints, missing metrics and zero denominators remain unavailable. Optional scrapes do not fail otherwise successful inference cases. Snapshots are taken outside the timed benchmark but can include concurrent work from other clients; these metrics cannot establish exclusive attribution to PrimerBench. No raw metric labels or endpoint addresses are saved by the adapter. SGLang is not yet supported by this adapter. Physical GPU telemetry remains a separate optional collector. Keep the explicit concurrency cap conservative even if the server advertises more lanes.
+
