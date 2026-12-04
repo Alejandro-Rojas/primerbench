@@ -69,6 +69,8 @@ def grade(task, response):
     if not response.get("natural_stop"):
         return "non_natural_stop"
     text = response.get("visible_text", "").strip()
+    if task["category"] == "sql":
+        return grade_sql(task, text)
     expected = task["expected"]
     if task["category"] == "math":
         if not re.fullmatch(r"-?(0|[1-9][0-9]*)", text, flags=re.ASCII):
@@ -85,8 +87,6 @@ def grade(task, response):
             return "pass" if same_json(value, expected) else "incorrect"
         except RecursionError:
             return "format_error"
-    if task["category"] == "sql":
-        return grade_sql(task, text)
     if task["category"] == "instruction":
         return "pass" if text == expected else "incorrect"
     raise ValueError("Unknown task category")
