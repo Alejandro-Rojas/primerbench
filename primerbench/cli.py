@@ -308,6 +308,7 @@ def main(argv=None):
     parser.add_argument('--engine-metrics', action='store_true', help='Capture optional native engine metrics per measured case')
     parser.add_argument('--parallel-endpoints', type=int, default=1, help='Maximum simultaneous independent endpoints (default 1)')
     parser.add_argument('--quiet-progress', action='store_true', help='Suppress live progress messages (keep case summaries)')
+    parser.add_argument("--database", help="Optionally archive final report metadata in local SQLite history")
     args = parser.parse_args(argv)
     if not 1 <= args.requests <= 10000 or not all(1 <= c <= min(args.requests, 128) for c in args.concurrency) or not 0 <= args.warmup <= 100 or not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Invalid requests, concurrency, warmup, max-tokens or timeout')
@@ -335,6 +336,9 @@ def main(argv=None):
     if output.resolve() == Path(args.config).resolve() or (args.html and
             Path(args.html).resolve() in (output.resolve(), Path(args.config).resolve())):
         parser.error("Config and output paths must be distinct")
+    if args.database and Path(args.database).resolve() in {output.resolve(), Path(args.config).resolve(),
+            *([Path(args.html).resolve()] if args.html else [])}:
+        parser.error("Database path must be distinct from config and reports")
     output.parent.mkdir(parents=True, exist_ok=True)
     def save():
         tmp = output.with_suffix(output.suffix + '.tmp')
@@ -397,5 +401,9 @@ def main(argv=None):
         write_html([report], args.html)
         print(f"HTML: {args.html}")
     print(f'Report: {output}')
+    if args.database:
+        from .history import save_report
+        print("History run:", save_report(args.database, report))
+
     return int(bool(report['skipped_cases']) or any(c['summary']['failures'] or c['stop_reason'] or
                c['summary']['natural_stops'] != c['summary']['attempts'] for c in report['cases']))
