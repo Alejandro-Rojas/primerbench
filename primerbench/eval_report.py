@@ -30,8 +30,10 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
 .pass{color:#86efac}.fail{color:#fbbf24}.skip{color:#a9bfd5}
 </style></head><body><main><p>PRIMERLINX LAB / MODEL EVALUATION</p><h1>Model evaluation leaderboard</h1>"""
     page += f"<p>Suite: {esc(report['suite'])} · {len(tasks)} tasks per endpoint · {esc(report['created_at'])}</p>"
+    page += f"<p>Normalization policy: {esc(report.get('normalization', 'not recorded'))}</p>"
     page += ("<p>Strict pass rate uses all selected tasks as denominator, including skipped and failed requests. "
-             "Normalized scoring permits only one enclosing Markdown wrapper on math, JSON, SQL or restricted Python expressions; it does not repair wrong answers. "
+             "Normalized scoring uses the recorded versioned policy. It does not repair wrong answers. "
+             "Version 4 also permits a single inline-code wrapper for Python and an explicit leading infrastructure choice; accompanying explanations are not scored. "
              "Historical reports without normalized scores show unknown. This synthetic suite is not a general intelligence benchmark. "
              "Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>")
     for r in sorted(rows, key=lambda r: r["summary"]["pass_rate"] or 0, reverse=True):
