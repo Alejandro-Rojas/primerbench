@@ -121,27 +121,48 @@ def engine_html(reports):
     rows = []
     def pct(x):
         return "—" if number(x) is None else f"{100*x:.1f}%"
+    def gauge_pair(before, after, name, formatter=count):
+        return f"{formatter(before.get(name))} → {formatter(after.get(name))}"
     for report in reports:
         for case in report["cases"]:
             m = case.get("engine_metrics")
             if m is None:
                 continue
             b, a, d = m["before"], m["after"], m["deltas"]
+            bv, av = b["values"], a["values"]
+            backend = b.get("backend") or a.get("backend")
+            if not backend:
+                backend = "ninfer (legacy)" if bv or av else "unknown"
+            sg = backend == "sglang"
+            ambiguous = sorted(set(b.get("ambiguous", []) + a.get("ambiguous", [])))
             cells = [case["endpoint"], workload(case, report), case["concurrency"],
-                     m["status"], b.get("error") or a.get("error") or "—",
-                     count(b["values"].get("max_concurrency")),
+                     backend, m["status"], b.get("error") or a.get("error") or "—",
+                     ", ".join(ambiguous) or "—",
+                     count(bv.get("max_concurrency")),
+                     count(d.get("prompt_tokens_total")),
                      count(d.get("generation_tokens_total")),
                      count(d.get("decode_tokens_total")),
+                     count(d.get("cached_tokens_total") if sg else d.get("prompt_tokens_cached_total")),
                      pct(m.get("cache_ratio")), pct(m.get("draft_acceptance_ratio")),
-                     count(d.get("spec_decode_fallback_steps_total"))]
+                     count(d.get("spec_decode_fallback_steps_total")),
+                     gauge_pair(bv, av, "num_running_reqs" if sg else "requests_running"),
+                     gauge_pair(bv, av, "num_queue_reqs" if sg else "requests_waiting"),
+                     gauge_pair(bv, av, "cache_hit_rate", pct) if sg else "—",
+                     gauge_pair(bv, av, "token_usage", pct) if sg else "—",
+                     gauge_pair(bv, av, "gen_throughput", lambda x: fmt(x, 2)) if sg else "—"]
             rows.append("<tr>" + "".join(f"<td>{esc(x)}</td>" for x in cells) + "</tr>")
     if not rows:
         return "<p>No engine snapshots supplied. Run a new benchmark with --engine-metrics.</p>"
-    headers = ["Endpoint", "Workload", "Concurrency", "Delta status", "Scrape error",
-               "Configured lanes", "Generation tokens", "Decode tokens", "Prompt cache ratio",
-               "Draft acceptance", "Fallback steps"]
-    return "<div class='table'><table><thead><tr>" + "".join(
-        f"<th>{esc(h)}</th>" for h in headers) + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+    headers = ["Endpoint", "Workload", "Concurrency", "Backend", "Delta status", "Scrape error",
+               "Ambiguous metrics", "Configured lanes", "Prompt tokens", "Generation tokens", "Decode tokens",
+               "Cached tokens", "NInfer prompt cache ratio", "NInfer draft acceptance", "NInfer fallback steps",
+               "Running before → after", "Queued before → after", "SGLang cache hit gauge before → after",
+               "SGLang token pool usage before → after", "SGLang throughput gauge before → after (tok/s)"]
+    return ("<p>SGLang monotonic counter deltas are provisional: server lifecycle identity is not verified. "
+            "Gauges are scrape-time values, not case averages or peaks. Token accounting differs by backend.</p>"
+            "<div class='table'><table><thead><tr>" + "".join(
+        f"<th>{esc(h)}</th>" for h in headers) + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
+
 
 
 def write_html(reports, output, telemetry=None):
