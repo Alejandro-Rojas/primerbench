@@ -1,210 +1,19 @@
 """Benchmark OpenAI-compatible streaming chat endpoints using Python stdlib."""
 import argparse
-from collections import Counter
 import concurrent.futures as cf
 import json
 import math
-import os
-import statistics
 import sys
 import time
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None  # Never forward bearer credentials to a redirected endpoint.
-
-
-def sse_events(response):
-    """Yield SSE data payloads, combining multiple data lines per event."""
-    data = []
-    for raw in response:
-        line = raw.decode('utf-8').rstrip('\r\n')
-        if not line:
-            if data:
-                yield '\n'.join(data)
-                data = []
-        elif line.startswith('data:'):
-            value = line[5:]
-            data.append(value[1:] if value.startswith(' ') else value)
-    if data:
-        yield '\n'.join(data)
-
-
-def benchmark_request(endpoint, prompt, max_tokens, timeout, *, capture_text=False):
-    payload = {'model': endpoint['model'], 'messages': [{'role': 'user', 'content': prompt}],
-               'stream': True, 'max_tokens': max_tokens, 'temperature': 0}
-    if endpoint.get('include_usage', True):
-        payload['stream_options'] = {'include_usage': True}
-    if 'enable_thinking' in endpoint:
-        payload['chat_template_kwargs'] = {'enable_thinking': endpoint['enable_thinking']}
-    headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
-    if endpoint.get('api_key_env'):
-        key = os.environ.get(endpoint['api_key_env'])
-        if not key:
-            raise ValueError('Missing configured API key environment variable')
-        headers['Authorization'] = 'Bearer ' + key
-    req = Request(endpoint['base_url'].rstrip('/') + '/chat/completions',
-                  data=json.dumps(payload).encode(), headers=headers, method='POST')
-    start = time.perf_counter()
-    first = None
-    visible_parts = []
-    visible_chars = 0
-    first_reasoning = None
-    reasoning_tokens = None
-    stream_completed = False
-    tokens = None
-    prompt_tokens = None
-    finish = None
-    done = False
-    error = None
-    try:
-        with build_opener(NoRedirect()).open(req, timeout=timeout) as response:
-            for data in sse_events(response):
-                if data == '[DONE]':
-                    done = True
-                    break
-                chunk = json.loads(data)
-                if not isinstance(chunk, dict) or 'error' in chunk:
-                    error = 'stream_error'
-                    break
-                usage = chunk.get('usage') or {}
-                if isinstance(usage.get('completion_tokens'), int):
-                    tokens = usage['completion_tokens']
-                if isinstance(usage.get('prompt_tokens'), int):
-                    prompt_tokens = usage['prompt_tokens']
-                details = usage.get('completion_tokens_details') or {}
-                count = details.get('reasoning_tokens', usage.get('reasoning_tokens'))
-                if type(count) is int and count >= 0:
-                    reasoning_tokens = count
-                for choice in chunk.get('choices', []):
-                    delta = choice.get('delta') or {}
-                    if (delta.get('reasoning_content') or delta.get('reasoning')) and first_reasoning is None:
-                        first_reasoning = time.perf_counter()
-                    content = delta.get('content')
-                    if content:
-                        if not isinstance(content, str):
-                            raise ValueError('Invalid visible content')
-                        if first is None:
-                            first = time.perf_counter()
-                        if capture_text:
-                            visible_chars += len(content)
-                            if visible_chars > 1_000_000:
-                                raise ValueError('Evaluation output too large')
-                            visible_parts.append(content)
-                    if choice.get('finish_reason') is not None:
-                        finish = choice['finish_reason']
-        if not error and not (done or finish is not None):
-            error = 'incomplete_stream'
-        stream_completed = error is None
-        if not error and finish == 'content_filter':
-            error = 'content_filtered'
-        if not error and first is None:
-            error = 'no_visible_output'
-    except HTTPError as exc:
-        error = f'http_{exc.code}'
-        exc.close()
-    except (URLError, OSError, TimeoutError):
-        error = 'transport_error'
-    except (ValueError, TypeError, AttributeError, KeyError):
-        error = 'invalid_stream'
-    end = time.perf_counter()
-    duration = end - start
-    if reasoning_tokens is not None and (tokens is None or reasoning_tokens > tokens):
-        reasoning_tokens = None
-    generated = [t for t in (first, first_reasoning) if t is not None]
-    result = {'ok': error is None, 'error': error, 'latency_s': duration,
-            'stream_completed': stream_completed,
-            'natural_stop': error is None and finish == 'stop',
-            'truncated': stream_completed and finish == 'length',
-            'first_reasoning_s': first_reasoning - start if first_reasoning is not None else None,
-            'first_generated_s': min(generated) - start if generated else None,
-            'reasoning_tokens': reasoning_tokens,
-            'non_reasoning_tokens': tokens - reasoning_tokens if reasoning_tokens is not None else None,
-            'ttft_s': first - start if first is not None else None,
-            'completion_tokens': tokens, 'prompt_tokens': prompt_tokens,
-            'finish_reason': finish,
-            'output_tokens_per_request_second': tokens / duration if error is None and tokens is not None and duration > 0 else None}
-    if capture_text:
-        result['visible_text'] = ''.join(visible_parts)
-    return result
-
-
-def percentile(values, p):
-    values = sorted(v for v in values if v is not None)
-    return values[max(0, math.ceil(p * len(values)) - 1)] if values else None
-
-
-def summary(samples, elapsed):
-    ok = [s for s in samples if s['ok']]
-    def stats(name, population=ok):
-        values = [s[name] for s in population if s.get(name) is not None]
-        return {'n': len(values), 'median': statistics.median(values) if values else None,
-                'p95': percentile(values, .95)}
-    known = [s['completion_tokens'] for s in ok if s['completion_tokens'] is not None]
-    streamed = [s for s in samples if s.get('stream_completed')]
-    natural = sum(bool(s.get('natural_stop')) for s in samples)
-    return {'attempts': len(samples), 'successes': len(ok), 'failures': len(samples)-len(ok),
-            'stream_completions': len(streamed), 'natural_stops': natural,
-            'natural_stop_rate': natural/len(samples) if samples else None,
-            'truncated': sum(bool(s.get('truncated')) for s in samples),
-            'error_counts': dict(Counter(s['error'] for s in samples if s.get('error'))),
-            'finish_reason_counts': dict(Counter(s['finish_reason'] or 'unknown' for s in samples)),
-            'first_reasoning_s': stats('first_reasoning_s', streamed),
-            'first_generated_s': stats('first_generated_s', streamed),
-            'reasoning_tokens': stats('reasoning_tokens', streamed),
-            'non_reasoning_tokens': stats('non_reasoning_tokens', streamed),
-            'success_rate': len(ok)/len(samples) if samples else None,
-            'wall_time_s': elapsed, 'requests_per_second': len(ok)/elapsed if elapsed > 0 else None,
-            'latency_s': stats('latency_s'), 'ttft_s': stats('ttft_s'),
-            'output_tokens_per_request_second': stats('output_tokens_per_request_second'),
-            'aggregate_output_tokens_per_second': sum(known)/elapsed if ok and len(known)==len(ok) and elapsed > 0 else None}
-
-
-def preflight(endpoint, timeout):
-    """Check advertised model and optional root health; do not save raw responses."""
-    headers = {}
-    if endpoint.get('api_key_env'):
-        headers['Authorization'] = 'Bearer ' + os.environ[endpoint['api_key_env']]
-    base = endpoint['base_url'].rstrip('/')
-    url = urlsplit(base)
-    root = f'{url.scheme}://{url.netloc}'
-    opener = build_opener(NoRedirect())
-    def get(target):
-        return opener.open(Request(target, headers=headers), timeout=min(timeout, 10))
-    try:
-        try:
-            with get(root + '/health') as response:
-                if response.status != 200:
-                    return 'health_unavailable'
-        except HTTPError as exc:
-            code = exc.code
-            exc.close()
-            if code not in (404, 405, 501):
-                return f'health_http_{code}'
-        with get(base + '/models') as response:
-            models = [m['id'] for m in json.load(response)['data']]
-        if endpoint['model'] == 'auto':
-            if len(models) != 1 or not isinstance(models[0], str):
-                return 'model_selection_required'
-            endpoint['model'] = models[0]
-        elif endpoint['model'] not in models:
-            return 'model_mismatch'
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        return f'discovery_http_{code}'
-    except (URLError, OSError, TimeoutError):
-        return 'preflight_transport_error'
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return 'invalid_model_discovery'
-    return None
+# Compatibility exports for existing callers and tests.
+from .client import NoRedirect as NoRedirect, sse_events as sse_events, benchmark_request, preflight
+from .config import load_config
+from .metrics import percentile as percentile, summary
 
 
 def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup, engine_metrics=False, *, progress=None):
@@ -266,32 +75,6 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
         notify(f"{label}: collecting after metrics")
         case['engine_metrics'] = compare(before, snapshot(endpoint))
     return case
-
-
-def load_config(path):
-    config = json.loads(Path(path).read_text())
-    endpoints = config['endpoints']
-    if not isinstance(endpoints, list) or not endpoints:
-        raise ValueError('At least one endpoint is required')
-    names = set()
-    for ep in endpoints:
-        for key in ('name', 'model', 'base_url'):
-            if not isinstance(ep.get(key), str) or not ep[key].strip():
-                raise ValueError(f'Endpoint {key} is required')
-        url = urlsplit(ep['base_url'])
-        if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise ValueError('Use HTTP(S) base URLs without embedded credentials, query or fragment')
-        if ep['name'] in names:
-            raise ValueError('Endpoint names must be unique')
-        names.add(ep['name'])
-        for key, low, high in (('max_concurrency', 1, 128), ('max_tokens', 1, 32768)):
-            if key in ep and (type(ep[key]) is not int or not low <= ep[key] <= high):
-                raise ValueError(f'Invalid endpoint {key}')
-        if 'enable_thinking' in ep and type(ep['enable_thinking']) is not bool:
-            raise ValueError('enable_thinking must be boolean')
-        if ep.get('api_key_env') and not os.environ.get(ep['api_key_env']):
-            raise ValueError(f"API key environment variable missing for {ep['name']}")
-    return endpoints
 
 
 def main(argv=None):
