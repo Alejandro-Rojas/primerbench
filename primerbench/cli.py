@@ -192,13 +192,17 @@ def preflight(endpoint, timeout):
     return None
 
 
-def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup):
+def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup, engine_metrics=False):
     stop_reason = None
     for _ in range(warmup):
         sample = benchmark_request(endpoint, prompt, max_tokens, timeout)
         if not sample['ok']:
             stop_reason = 'warmup_' + sample['error']
             break
+    before = None
+    if engine_metrics and not stop_reason:
+        from .engine_metrics import snapshot, compare
+        before = snapshot(endpoint)
     start = time.perf_counter()
     samples = []
     fatal = {'http_503', 'http_429', 'http_500', 'stream_error', 'transport_error',
@@ -216,10 +220,13 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
                     stop_reason = errors[0]
                     break
     elapsed = time.perf_counter() - start
-    return {'endpoint': endpoint['name'], 'model': endpoint['model'], 'concurrency': concurrency,
+    case = {'endpoint': endpoint['name'], 'model': endpoint['model'], 'concurrency': concurrency,
             'planned_requests': requests, 'skipped_requests': requests-len(samples),
             'max_tokens': max_tokens, 'enable_thinking': endpoint.get('enable_thinking'),
             'stop_reason': stop_reason, 'summary': summary(samples, elapsed), 'samples': samples}
+    if before is not None:
+        case['engine_metrics'] = compare(before, snapshot(endpoint))
+    return case
 
 
 def load_config(path):
@@ -259,6 +266,7 @@ def main(argv=None):
     parser.add_argument('--prompt', default='Explain the difference between a process and a thread in 100 words.')
     parser.add_argument('--output', default='results/report.json')
     parser.add_argument('--html', help='Optional local HTML summary')
+    parser.add_argument('--engine-metrics', action='store_true', help='Capture optional NInfer HTTP counter deltas per measured case')
     args = parser.parse_args(argv)
     if not 1 <= args.requests <= 10000 or not all(1 <= c <= min(args.requests, 128) for c in args.concurrency) or not 0 <= args.warmup <= 100 or not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Invalid requests, concurrency, warmup, max-tokens or timeout')
@@ -299,7 +307,7 @@ def main(argv=None):
                 print(f"{ep['name']} c={concurrency}: skipped ({why})", flush=True)
                 save()
                 continue
-            case = run_case(ep, args.prompt, args.requests, concurrency, budget, args.timeout, args.warmup)
+            case = run_case(ep, args.prompt, args.requests, concurrency, budget, args.timeout, args.warmup, args.engine_metrics)
             report['cases'].append(case)
             s = case['summary']
             print(f"{ep['name']} c={concurrency}: {s['successes']}/{s['attempts']} visible; "
