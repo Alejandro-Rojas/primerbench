@@ -76,6 +76,13 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(r['completion_tokens'], 4)
         self.assertGreaterEqual(r['latency_s'], r['ttft_s'])
 
+    def test_opt_in_visible_capture(self):
+        normal = self.request('ok')
+        self.assertNotIn('visible_text', normal)
+        captured = benchmark_request(self.ep, 'prompt', 10, 3, capture_text=True)
+        self.assertEqual(captured['visible_text'], 'Hello')
+        self.assertNotIn('hidden', captured['visible_text'])
+
     def test_no_usage(self):
         r = self.request('no-usage')
         self.assertTrue(r['ok'])
