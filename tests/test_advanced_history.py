@@ -30,6 +30,42 @@ class AdvancedTests(unittest.TestCase):
         self.assertEqual(grade(t,r),"format_error")
         self.assertEqual(normalized_grade(t,r),"pass")
 
+    def test_inline_python_normalization(self):
+        cases={4:"n % 2 == 0",5:"n % 7",7:"sum(xs)",10:"xs[::-1]",11:"xs[:2]",
+               14:'s[0] if s else ""',15:"s[::-1]",16:"a + ':' + b",
+               18:"a <= n <= b",19:"max(xs) - min(xs)",
+               20:"sorted(xs)[0] if xs else None"}
+        for n,expr in cases.items():
+            t=PYTHON_TASKS[n-1]
+            r={"ok":True,"natural_stop":True,"visible_text":chr(96)+expr+chr(96)}
+            self.assertEqual(grade(t,r),"format_error",t["id"])
+            self.assertEqual(normalized_grade(t,r),"pass",t["id"])
+        t=PYTHON_TASKS[0]
+        r={"ok":True,"natural_stop":True,"visible_text":chr(96)+"a-b"+chr(96)}
+        self.assertEqual(normalized_grade(t,r),"incorrect")
+
+    def test_infra_explicit_answer_headers(self):
+        headers={2:"**C. Inspect node allocatable memory and pod requests.**",
+                 3:"**B. Check registry credentials and imagePullSecrets.**",
+                 8:"**C.** Find directories containing excessive numbers of files.",
+                 12:"**B**",13:"**A**",14:"**C. Check exporter listener and target address.**",
+                 15:"**B**",16:"**A**",17:"**C**",19:"**A**"}
+        for n,header in headers.items():
+            t=INFRA_TASKS[n-1]
+            r={"ok":True,"natural_stop":True,"visible_text":header+"\n\nExplanation."}
+            self.assertEqual(grade(t,r),"incorrect",t["id"])
+            self.assertEqual(normalized_grade(t,r),"pass",t["id"])
+
+    def test_infra_does_not_search_for_correct_option(self):
+        t=INFRA_TASKS[1]
+        for text in ("**A**\n\nC is mentioned here.",
+                     "**A. Inspect node allocatable memory and pod requests.**",
+                     "I think C is right.", "**A or C**"):
+            r={"ok":True,"natural_stop":True,"visible_text":text}
+            self.assertEqual(normalized_grade(t,r),"incorrect")
+        r={"ok":True,"natural_stop":True,"truncated":True,"visible_text":"**C**"}
+        self.assertEqual(normalized_grade(t,r),"truncated")
+
     def test_context_and_infra(self):
         self.assertEqual(len(INFRA_TASKS),20)
         self.assertEqual(len(CONTEXT_TASKS),20)
