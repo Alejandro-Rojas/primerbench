@@ -42,3 +42,28 @@ Small samples, repeated prompts and potentially cached prefixes. Backend version
 ## Engineering follow-up
 
 Model discovery, conservative concurrency limits, health preflight, failure-aware scheduling, separate reasoning/visible timing, finish classification and offline reporting are addressed by the next development iteration. GPU telemetry, representative workload suites and task correctness evaluation remain open.
+
+
+## Live engine-metrics validation — December 3, 2026
+
+Follow-up using the new HTTP metrics adapter on both RTX 5090 endpoints. Prompt: "Write a detailed technical explanation of Kubernetes architecture." Ten measured requests per endpoint, concurrency 1, one warmup, max_tokens 2048. Results transcribed from the user's generated HTML report.
+
+| Metric | Ornith / MTP | Qwen / no speculation |
+| --- | ---: | ---: |
+| Visible-output successes | 10/10 | 10/10 |
+| Natural stops / truncations | 0 / 10 | 0 / 10 |
+| Median visible TTFT (s) | 1.661 | 0.096 |
+| Median latency (s) | 4.289 | 27.956 |
+| P95 latency (s) | 4.306 | 28.066 |
+| Reported completion tokens/s | 477.34 | 73.35 |
+| Engine generation token delta | 20480 | 20480 |
+| Engine decode token delta | 20470 | 20470 |
+| Median reasoning tokens | 771 | 0 |
+| Median first reasoning chunk (s) | 0.037 | unavailable |
+| Prompt-cache ratio | 63.2% | 0.0% |
+| Speculative draft acceptance | 73.1% | not applicable |
+| Fallback steps | 10 | 0 |
+
+Both counter comparisons returned status ok with no scrape errors. Engine generation totals are consistent with ten requests reaching the 2048-token cap, but both sources originate from the same backend and are not independent hardware measurements. Counter differences are server-wide. The different prompt from the earlier long-output experiment prevents treating this as an exact replication. Neither model naturally completed the follow-up workload. No correctness assessment was performed.
+
+The user reported all 25 automated tests passing locally after the integer-count assertion fix. The interactive dashboard and live NInfer adapter have been exercised. Physical GPU telemetry and SGLang monitoring are not validated. Future work: deterministic quality evaluations and controlled workload suites before making routing recommendations.
