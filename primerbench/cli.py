@@ -1,7 +1,6 @@
 """Benchmark OpenAI-compatible streaming chat endpoints using Python stdlib."""
 import argparse
 import concurrent.futures as cf
-import json
 import math
 import sys
 import time
@@ -14,6 +13,7 @@ from urllib.parse import urlsplit
 from .client import NoRedirect as NoRedirect, sse_events as sse_events, benchmark_request, preflight
 from .config import load_config
 from .metrics import percentile as percentile, summary
+from .contracts import atomic_json, validate_paths, provenance, revision_fields
 
 
 def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup, engine_metrics=False, *, progress=None):
@@ -69,7 +69,7 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
     elapsed = time.perf_counter() - start
     case = {'endpoint': endpoint['name'], 'model': endpoint['model'], 'concurrency': concurrency,
             'planned_requests': requests, 'skipped_requests': requests-len(samples),
-            'max_tokens': max_tokens, 'enable_thinking': endpoint.get('enable_thinking'),
+            'max_tokens': max_tokens, 'enable_thinking': endpoint.get('enable_thinking'), **revision_fields(endpoint),
             'stop_reason': stop_reason, 'summary': summary(samples, elapsed), 'samples': samples}
     if before is not None:
         notify(f"{label}: collecting after metrics")
@@ -108,7 +108,7 @@ def main(argv=None):
         if len(set(origins)) != len(origins):
             parser.error("Parallel mode requires distinct server origins; use sequential mode for model settings comparisons")
     from hashlib import sha256
-    report = {'schema_version': 2, 'created_at': datetime.now(timezone.utc).isoformat(),
+    report = {'schema_version': 2, 'provenance': provenance(), 'created_at': datetime.now(timezone.utc).isoformat(),
               'settings': {'requests': args.requests, 'warmup': args.warmup, 'max_tokens': args.max_tokens,
                            'timeout_s': args.timeout, 'temperature': 0,
                            'parallel_endpoints': args.parallel_endpoints,
@@ -116,17 +116,12 @@ def main(argv=None):
     report['preflight'] = []
     report['skipped_cases'] = []
     output = Path(args.output)
-    if output.resolve() == Path(args.config).resolve() or (args.html and
-            Path(args.html).resolve() in (output.resolve(), Path(args.config).resolve())):
-        parser.error("Config and output paths must be distinct")
-    if args.database and Path(args.database).resolve() in {output.resolve(), Path(args.config).resolve(),
-            *([Path(args.html).resolve()] if args.html else [])}:
-        parser.error("Database path must be distinct from config and reports")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        validate_paths(args.config, args.output, args.html, args.database)
+    except ValueError as exc:
+        parser.error(str(exc))
     def save():
-        tmp = output.with_suffix(output.suffix + '.tmp')
-        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
-        tmp.replace(output)
+        atomic_json(output, report)
     lock = threading.Lock()
     def progress(message):
         if not args.quiet_progress:
@@ -166,6 +161,7 @@ def main(argv=None):
                   f"errors={s['error_counts']}; skipped={case['skipped_requests']}", flush=True)
             if case['stop_reason']:
                 reason = 'circuit_open_' + case['stop_reason']
+    experiment_start = time.perf_counter()
     if args.parallel_endpoints == 1:
         for index, ep in enumerate(endpoints, 1):
             run_endpoint(index, ep)
@@ -175,6 +171,7 @@ def main(argv=None):
             futures = [pool.submit(run_endpoint, index, ep) for index, ep in enumerate(endpoints, 1)]
             for future in cf.as_completed(futures):
                 future.result()
+    report['experiment_wall_time_s'] = time.perf_counter() - experiment_start
     order = {ep['name']: i for i, ep in enumerate(endpoints)}
     for section in ('preflight', 'cases', 'skipped_cases'):
         report[section].sort(key=lambda r: (order[r['endpoint']], r.get('concurrency', 0)))
