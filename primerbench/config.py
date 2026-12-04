@@ -24,6 +24,9 @@ def load_config(path):
         for key, low, high in (('max_concurrency', 1, 128), ('max_tokens', 1, 32768)):
             if key in ep and (type(ep[key]) is not int or not low <= ep[key] <= high):
                 raise ValueError(f'Invalid endpoint {key}')
+        for key in ("model_revision", "engine_revision"):
+            if key in ep and (not isinstance(ep[key], str) or not ep[key].strip() or len(ep[key])>128):
+                raise ValueError(f"Invalid endpoint {key}")
         if 'enable_thinking' in ep and type(ep['enable_thinking']) is not bool:
             raise ValueError('enable_thinking must be boolean')
         if ep.get('api_key_env') and not os.environ.get(ep['api_key_env']):
