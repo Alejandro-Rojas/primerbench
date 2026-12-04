@@ -52,70 +52,7 @@ SGLANG_NAMES = set(SGLANG_COUNTERS + SGLANG_GAUGES)
 # Quoted labels can contain spaces, escaped quotes, and closing braces.
 SGLANG_LINE = re.compile(
     r'^sglang:([a-zA-Z_][a-zA-Z_0-9]*)(\{(?:[^"}]|"(?:\\.|[^"\\])*")*\})?'
-    r'\s+(\S+)(?:\s+[0-9]+)?\s*
-    from urllib.parse import urlsplit
-    u = urlsplit(endpoint["base_url"])
-    url = f"{u.scheme}://{u.netloc}/metrics"
-    headers = {"Accept": "text/plain"}
-    if endpoint.get("api_key_env"):
-        key = os.environ.get(endpoint["api_key_env"])
-        if not key:
-            return {"error": "missing_api_key", "values": {}}
-        headers["Authorization"] = "Bearer " + key
-    at = datetime.now(timezone.utc).isoformat()
-    try:
-        with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=timeout) as response:
-            raw = response.read(2_000_001)
-        if len(raw) > 2_000_000:
-            return {"at": at, "error": "metrics_too_large", "values": {}}
-        body = raw.decode("utf-8")
-        values = parse(body)
-        if values:
-            return {"at": at, "backend": "ninfer", "error": None, "values": values}
-        values, series, ambiguous = parse_sglang(body)
-        if series or ambiguous:
-            return {"at": at, "backend": "sglang", "values": values,
-                    "series": series, "ambiguous": ambiguous,
-                    "error": None if values else "no_unambiguous_metrics"}
-        return {"at": at, "error": "no_supported_metrics", "values": {}}
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        error = f"metrics_http_{code}"
-    except (URLError, OSError, TimeoutError, ValueError):
-        error = "metrics_unavailable"
-    return {"at": at, "error": error, "values": {}}
-
-
-def compare(before, after):
-    a, b = before["values"], after["values"]
-    result = {"before": before, "after": after, "deltas": {},
-              "cache_ratio": None, "draft_acceptance_ratio": None, "status": "unavailable"}
-    if before.get("error") or after.get("error"):
-        return result
-    if before.get("backend") == "sglang" or after.get("backend") == "sglang":
-        return compare_sglang(before, after, result)
-    if ("server_start_time_seconds" not in a or "server_start_time_seconds" not in b):
-        result["status"] = "server_epoch_unknown"
-        return result
-    if a["server_start_time_seconds"] != b["server_start_time_seconds"]:
-        result["status"] = "server_restarted"
-        return result
-    if any(b[k] < a[k] for k in COUNTERS if k in a and k in b):
-        result["status"] = "counter_reset"
-        return result
-    d = {k: b[k] - a[k] for k in COUNTERS if k in a and k in b}
-    result["deltas"] = d
-    result["status"] = "ok" if d else "no_counter_pairs"
-    for label, numerator, denominator in (
-        ("cache_ratio", "prompt_tokens_cached_total", "prompt_tokens_total"),
-        ("draft_acceptance_ratio", "spec_decode_accepted_tokens_total", "spec_decode_draft_tokens_total")
-    ):
-        n, den = d.get(numerator), d.get(denominator)
-        if n is not None and den is not None and den > 0 and 0 <= n <= den:
-            result[label] = n / den
-    return result
-)
+    r'\s+(\S+)(?:\s+[0-9]+)?\s*')
 
 
 def parse_sglang(text):
@@ -179,8 +116,16 @@ def snapshot(endpoint, timeout=5):
             raw = response.read(2_000_001)
         if len(raw) > 2_000_000:
             return {"at": at, "error": "metrics_too_large", "values": {}}
-        values = parse(raw.decode("utf-8"))
-        return {"at": at, "error": None if values else "no_supported_metrics", "values": values}
+        body = raw.decode("utf-8")
+        values = parse(body)
+        if values:
+            return {"at": at, "backend": "ninfer", "error": None, "values": values}
+        values, series, ambiguous = parse_sglang(body)
+        if series or ambiguous:
+            return {"at": at, "backend": "sglang", "values": values,
+                    "series": series, "ambiguous": ambiguous,
+                    "error": None if values else "no_unambiguous_metrics"}
+        return {"at": at, "error": "no_supported_metrics", "values": {}}
     except HTTPError as exc:
         code = exc.code
         exc.close()
@@ -196,6 +141,8 @@ def compare(before, after):
               "cache_ratio": None, "draft_acceptance_ratio": None, "status": "unavailable"}
     if before.get("error") or after.get("error"):
         return result
+    if before.get("backend") == "sglang" or after.get("backend") == "sglang":
+        return compare_sglang(before, after, result)
     if ("server_start_time_seconds" not in a or "server_start_time_seconds" not in b):
         result["status"] = "server_epoch_unknown"
         return result
