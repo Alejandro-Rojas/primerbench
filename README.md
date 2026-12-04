@@ -209,3 +209,30 @@ python3 -m primerbench.evaluate --config config.evaluation.local.json \
   --suite core-v2 --category math json --capture-failures \
   --output results/dual-scoring.json --html results/dual-scoring.html
 ```
+
+
+### Parallel endpoint benchmarking
+
+Sequential mode remains the default. Opt in with `--parallel-endpoints 3` to test up to three distinct server origins simultaneously. Each endpoint retains its own bounded request batches, concurrency limit, warmup, metric snapshots and circuit breaker. Checkpoints are serialized under a lock. Distinct addresses do not guarantee distinct physical hardware: shared GPUs, CPUs and network links may affect measurements. Duplicate server origins are rejected in parallel mode, so thinking-on/off comparisons stay sequential.
+
+```bash
+python3 -m primerbench --config config.evaluation.local.json \
+  --requests 3 --concurrency 1 --warmup 1 --max-tokens 512 \
+  --parallel-endpoints 3 --engine-metrics \
+  --prompt "Explain Kubernetes in two sentences." \
+  --output results/parallel-smoke.json --html results/parallel-smoke.html
+```
+
+### SQL result evaluation (core-v3)
+
+The new suite contains 100 tasks (the unchanged 80 core-v2 tasks plus 20 SQL tasks). Each generated query is evaluated on two synthetic in-memory SQLite fixtures representing clusters and query history. The grader compares typed result rows, preserving duplicates and enforcing order where requested. A correct equivalent query can pass without matching the reference SQL text. The execution policy denies writes, schema access outside the supplied tables, file attachment, extension loading, recursive CTEs and unapproved functions. SQL text size, row count and VM instruction count are bounded; SQLite connection limits are also set where the Python version exposes them. This is a constrained local evaluator, not a general-purpose security sandbox. Never point it at production data. No generated Python or native tool call is executed. SQL fenced in one Markdown block can pass normalized scoring but fails strict formatting. SQL correctness here measures SQLite semantics, not Trino dialect compatibility.
+
+```bash
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite core-v3 --category sql --capture-failures \
+  --output results/sql-v1.json --html results/sql-v1.html
+```
+
+### Historical experiment comparison
+
+`python3 -m primerbench.compare BASELINE.json CANDIDATE.json --output results/comparison.json --html results/comparison.html` compares saved benchmark or evaluation JSON reports. Evaluation suites and ordered task IDs must match; performance prompts and principal workload settings must match. Cases are matched by endpoint (and concurrency for performance). Changed model/thinking settings and parallel mode are flagged, different token budgets or incomplete/failed cases are excluded, and normalized scores are compared only when both reports have the same normalization version. Deltas describe observations, not statistical significance. Missing or unmatched measurements remain unknown. No raw model outputs, private URLs or credentials are included in comparison reports.
