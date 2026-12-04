@@ -2,7 +2,7 @@
 
 **Repeatable streaming LLM inference benchmarks for heterogeneous AI infrastructure.**
 
-PrimerBench is a Primerlinx Lab project for comparing OpenAI-compatible model servers under controlled workloads. The initial target is local GPU inference, including NInfer and vLLM. Python 3.10+; no runtime dependencies.
+PrimerBench is a Primerlinx Lab project for comparing OpenAI-compatible model servers under controlled workloads. The initial target is local GPU inference, including NInfer, SGLang and vLLM-compatible APIs. Python 3.10+; no runtime dependencies.
 
 ## Quick start
 
@@ -19,14 +19,14 @@ If authentication is required, add `"api_key_env": "PRIMERBENCH_API_KEY"` to the
 
 ```bash
 python3 -m primerbench --config config.local.json --requests 2 \
-  --concurrency 1 --warmup 0 --max-tokens 64 --output results/smoke.json
+  --concurrency 1 --warmup 0 --max-tokens 1024 --output results/smoke.json
 ```
 
 ### Repeatable benchmark
 
 ```bash
 python3 -m primerbench --config config.local.json --requests 20 \
-  --concurrency 1 2 4 --warmup 2 --max-tokens 128 \
+  --concurrency 1 --warmup 2 --max-tokens 1024 \
   --output results/baseline.json
 ```
 
@@ -74,4 +74,20 @@ Raw results remain local by default. Reports omit endpoint URLs, API keys, raw p
 - [ ] Tool-call correctness and structured-output evaluation
 - [ ] Repeated workload suites, reports and visualization
 
-No hardware benchmark results are included yet. The mock tests validate the runner, not inference performance.
+See [the initial measured inference study](docs/experiments/initial-inference-study.md). The mock tests validate the runner, not inference performance.
+
+## Version 0.2 development: safe benchmarking and reports
+
+- Set model to `auto` to discover a single advertised model; explicit IDs are validated before any load. A root health endpoint returning 404/405/501 is treated as unsupported, not unhealthy. Other HTTP failures block the endpoint.
+- Each endpoint defaults to maximum concurrency 1. Set `max_concurrency` explicitly only after confirming capacity. A failed preflight or warmup skips further load; a fatal measured error stops new batches and higher concurrency cases. In-flight requests are not cancelled.
+- Optional per-endpoint `max_tokens` overrides the CLI budget; optional `enable_thinking` passes chat template kwargs only for servers that support them. A smoke request precedes measured cases.
+- Schema 2 retains visible-output success and separately records completed streams, natural stops, truncation, first reasoning chunk, first generated chunk and reported reasoning token counts. Non-reasoning counts are derived only when both counts are available; they are not necessarily visible tokens. A natural stop is not a correctness score.
+- JSON checkpoints are saved after each case. A nonzero exit code indicates failed, skipped or non-natural-stop measured requests. Reports omit raw server errors, URLs, prompts and output text.
+
+Generate HTML from old or new local reports:
+
+```bash
+python3 -m primerbench.report results/gb10-baseline.json results/5090-long-output.json --output results/comparison.html
+```
+
+Alternatively use `--html results/report.html` during a benchmark. Do not publish raw reports without review. GPU telemetry and task correctness scoring remain future work.
