@@ -3,6 +3,7 @@ import argparse
 import html
 import json
 from pathlib import Path
+from .diagnostics import failure_counts, failure_kind
 
 
 def esc(value):
@@ -34,7 +35,7 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
     page += ("<p>Strict pass rate uses all selected tasks as denominator, including skipped and failed requests. "
              "Normalized scoring uses the recorded versioned policy. It does not repair wrong answers. "
              "Version 4 also permits a single inline-code wrapper for Python and an explicit leading infrastructure choice; accompanying explanations are not scored. "
-             "Historical reports without normalized scores show unknown. This synthetic suite is not a general intelligence benchmark. "
+             "Historical reports without normalized scores show unknown. These diagnostic and public-dataset evaluations are not general intelligence benchmarks. "
              "Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>")
     for r in sorted(rows, key=lambda r: r["summary"]["pass_rate"] or 0, reverse=True):
         s = r["summary"]
@@ -64,18 +65,28 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
     indexes = [{t["task_id"]: t for t in r["tasks"]} for r in rows]
     for task in tasks:
         page += f"<tr><td>{esc(task)}</td>"
-        for index in indexes:
+        for endpoint, index in zip(rows, indexes):
             row = index.get(task, {})
             outcome = row.get("outcome", "pending")
             normalized = row.get("normalized_outcome")
             cls = "pass" if outcome == "pass" else "skip" if outcome in ("skipped", "pending") else "fail"
             suffix = f" → {esc(normalized)}" if normalized is not None and normalized != outcome else ""
-            page += f"<td class='{cls}'>{esc(outcome)}{suffix}</td>"
+            kind = failure_kind(row, endpoint.get("max_tokens"))
+            diagnostic = f" ({esc(kind)})" if kind and kind not in (outcome, "formatting_recovered") else ""
+            page += f"<td class='{cls}'>{esc(outcome)}{suffix}{diagnostic}</td>"
         page += "</tr>"
     page += "</tbody></table></div><h2>Outcome counts</h2><div class='table'><table><thead><tr><th>Endpoint</th><th>Outcome</th><th>Count</th></tr></thead><tbody>"
     for r in rows:
         for outcome, count in sorted(r["summary"]["counts"].items()):
             page += f"<tr><td>{esc(r['endpoint'])}</td><td>{esc(outcome)}</td><td>{count}</td></tr>"
+    page += "</tbody></table></div><h2>Failure diagnostics</h2><p>Derived from recorded outcomes, token counts and finish reasons. These categories do not change grades. Reasoning-budget exhaustion requires a length stop, no visible answer and reported reasoning tokens equal to the consumed completion budget.</p>"
+    page += "<div class='table'><table><thead><tr><th>Endpoint</th><th>Diagnostic</th><th>Count</th></tr></thead><tbody>"
+    for r in rows:
+        counts = failure_counts(r["tasks"], r.get("max_tokens"))
+        for kind, count in sorted(counts.items()):
+            page += f"<tr><td>{esc(r['endpoint'])}</td><td>{esc(kind)}</td><td>{count}</td></tr>"
+        if not counts:
+            page += f"<tr><td>{esc(r['endpoint'])}</td><td>No recorded failures</td><td>0</td></tr>"
     page += "</tbody></table></div><p>This HTML contains task IDs, outcomes and timing/usage metadata. Generated SQL is evaluated only on isolated synthetic SQLite fixtures; Python expressions are interpreted by a bounded AST evaluator, not exec/eval. Other generated text and tool calls are not executed. Optional failure diagnostics may be present in the local JSON report.</p></main></body></html>"
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
