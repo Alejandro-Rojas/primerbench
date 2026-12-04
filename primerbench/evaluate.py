@@ -195,6 +195,7 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--output", default="results/evaluation.json")
     parser.add_argument("--html", help="Optional offline evaluation report")
+    parser.add_argument("--database", help="Optionally archive final report metadata in local SQLite history")
     args = parser.parse_args(argv)
     if not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Invalid token budget or timeout")
@@ -204,6 +205,9 @@ def main(argv=None):
     if output.resolve() == Path(args.config).resolve() or (args.html and
             Path(args.html).resolve() in (output.resolve(), Path(args.config).resolve())):
         parser.error("Config and output paths must be distinct")
+    if args.database and Path(args.database).resolve() in {output.resolve(), Path(args.config).resolve(),
+            *([Path(args.html).resolve()] if args.html else [])}:
+        parser.error("Database path must be distinct from config and reports")
     try:
         endpoints = load_config(args.config)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -255,6 +259,10 @@ def main(argv=None):
         write_html(report, args.html)
         print(f"HTML: {args.html}")
     print(f"Report: {output}")
+    if args.database:
+        from .history import save_report
+        print("History run:", save_report(args.database, report))
+
     # A low score is a result, not a program error. Infrastructure failure is nonzero.
     return int(any(r["summary"]["counts"].get("skipped", 0) or
                    r["summary"]["counts"].get("request_error", 0) for r in report["results"]))
