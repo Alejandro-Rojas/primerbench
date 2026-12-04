@@ -1,5 +1,7 @@
 """Read-only local HTTP API and experiment dashboard. Bind to loopback only."""
 import argparse
+import base64
+import hashlib
 import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,10 +69,22 @@ el('route').onclick=act(async()=>{const r=await api('/api/recommend?'+params({ru
 act(refresh)();
 </script></body></html>"""
 
+def content_security_policy():
+    # Authorize only the exact embedded static script and stylesheet.
+    def digest(tag):
+        content = PAGE.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
+        return "'sha256-" + base64.b64encode(hashlib.sha256(content.encode("utf-8")).digest()).decode("ascii") + "'"
+    return ("default-src 'none'; script-src " + digest("script") +
+            "; style-src " + digest("style") +
+            "; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+CSP = content_security_policy()
+
 
 def api_response(db,path):
     url=urlsplit(path)
-    params=parse_qs(url.query)
+    params=parse_qs(url.query,max_num_fields=16)
     def one(key,default=None):
         return params.get(key,[default])[0]
     def load(run_id):
@@ -83,7 +97,7 @@ def api_response(db,path):
     if url.path=="/api/runs":
         return 200,list_runs(db)
     if url.path.startswith("/api/runs/"):
-        r=load(url.path.split("/")[-1])
+        r=load(url.path.removeprefix("/api/runs/"))
         if r.get("kind")=="model_evaluation":
             for endpoint in r["results"]:
                 endpoint["failure_diagnostics"]=failure_counts(endpoint["tasks"],endpoint.get("max_tokens"))
@@ -125,7 +139,9 @@ def handler(db,port):
             self.send_header("Content-Length",str(len(body)))
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy",CSP)
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("X-Frame-Options","DENY")
             self.end_headers()
             self.wfile.write(body)
     return Handler
