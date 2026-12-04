@@ -15,11 +15,13 @@ def pick(source, keys):
 
 
 def clean_report(report):
-    common=pick(report,("schema_version","created_at","kind","suite","normalization","temperature","task_ids"))
+    common=pick(report,("schema_version","created_at","kind","suite","normalization","temperature","task_ids","task_sha256","dataset_sha256","experiment_wall_time_s"))
+    if isinstance(report.get("provenance"),dict):
+        common["provenance"]=pick(report["provenance"],("primerbench_version","python_version","operating_system","architecture"))
     if report.get("kind")=="model_evaluation":
         common["results"]=[]
         for row in report["results"]:
-            item=pick(row,("endpoint","model","max_tokens","enable_thinking","complete","stop_reason"))
+            item=pick(row,("endpoint","model","max_tokens","enable_thinking","model_revision","engine_revision","complete","stop_reason"))
             item["summary"]=pick(row["summary"],("planned","attempted","passed","pass_rate","normalized_passed",
                 "normalized_pass_rate","format_recovered","median_latency_s","counts","normalized_counts","by_category"))
             item["tasks"]=[pick(t,("task_id","category","outcome","normalized_outcome","latency_s","ttft_s",
@@ -32,10 +34,10 @@ def clean_report(report):
         common["cases"]=[]
         for row in report["cases"]:
             item=pick(row,("endpoint","model","concurrency","max_tokens","enable_thinking","planned_requests",
-                "skipped_requests","stop_reason"))
+                "skipped_requests","stop_reason","model_revision","engine_revision"))
             item["summary"]=pick(row["summary"],("attempts","successes","failures","natural_stops","truncated",
                 "ttft_s","latency_s","first_reasoning_s","reasoning_tokens","requests_per_second",
-                "aggregate_output_tokens_per_second","error_counts"))
+                "aggregate_output_tokens_per_second","wall_time_s","error_counts"))
             common["cases"].append(item)
         common["skipped_cases"]=[pick(r,("endpoint","concurrency","reason","planned_requests")) for r in report.get("skipped_cases",[])]
     else:
