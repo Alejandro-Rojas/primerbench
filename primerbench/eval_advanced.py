@@ -24,7 +24,7 @@ BIN = {ast.Add:operator.add, ast.Sub:operator.sub, ast.Mult:operator.mul,
 CMP = {ast.Eq:operator.eq, ast.NotEq:operator.ne, ast.Lt:operator.lt,
        ast.LtE:operator.le, ast.Gt:operator.gt, ast.GtE:operator.ge}
 FUN = {"len":len,"sum":sum,"min":min,"max":max,"sorted":sorted,"abs":abs,
-       "all":all,"any":any,"reversed":lambda x:list(reversed(x))}
+       "all":all,"any":any}
 
 
 def interpret(node, env):
@@ -106,7 +106,7 @@ def grade_python(task,text):
 def py(question,args,cases):
     return {"category":"python","prompt":"Return only one Python expression, no function definition, statements or Markdown. "
             "Variables: "+", ".join(args)+". Allowed: literals, arithmetic (+,-,*,//,%), comparisons, "
-            "conditional expressions, boolean operators, indexing/slices, and len,sum,min,max,sorted,abs,all,any,reversed. "
+            "conditional expressions, boolean operators, indexing/slices, and len,sum,min,max,sorted,abs,all,any. "
             "No imports, attributes, comprehensions or other calls. "+question,
             "args":args,"cases":cases}
 
