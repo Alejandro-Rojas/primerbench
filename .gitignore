@@ -8,3 +8,5 @@ results/
 dist/
 build/
 .DS_Store
+
+config.*.local.json
