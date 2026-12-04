@@ -209,7 +209,7 @@ def main(argv=None):
         parser.error("No tasks selected; use core-v2 for tools or core-v3 for SQL")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 2, "normalization": "markdown-wrapper-v2", "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
+    report = {"schema_version": 2, "normalization": ("markdown-wrapper-v2" if any(t["category"] == "sql" for t in tasks) else "markdown-wrapper-v1"), "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
               "task_ids": [t["id"] for t in tasks], "results": []}
     output.parent.mkdir(parents=True, exist_ok=True)
