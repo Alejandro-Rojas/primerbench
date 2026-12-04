@@ -65,6 +65,14 @@ def parse_sglang(text):
         name, labels, raw = match.groups()
         if name not in SGLANG_NAMES:
             continue
+        # Performance requests use stream=True. Separate streaming counters
+        # from nonstreaming tool/evaluation traffic; keep other label groups
+        # ambiguous rather than summing across workers or engines.
+        if name in ("prompt_tokens_total", "generation_tokens_total") and labels:
+            pairs = re.findall(r'([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*"((?:\\.|[^"\\])*)"\s*(?:,|$)', labels[1:-1])
+            modes = [value for key, value in pairs if key == "is_streaming"]
+            if modes == ["false"]:
+                continue
         if name in series:
             ambiguous.add(name)
             continue
