@@ -1,0 +1,184 @@
+"""Evaluate deterministic public tasks against OpenAI-compatible endpoints."""
+import argparse
+import json
+import math
+import re
+import statistics
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .cli import benchmark_request, load_config, preflight
+from .eval_tasks import TASKS, SUITE_VERSION
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def invalid_constant(value):
+    raise ValueError("invalid JSON constant")
+
+
+def same_json(actual, expected):
+    # Python considers True == 1, so check types at every level.
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            same_json(actual[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            same_json(a, b) for a, b in zip(actual, expected))
+    return actual == expected
+
+
+def grade(task, response):
+    if not response.get("ok"):
+        return "request_error"
+    if response.get("truncated"):
+        return "truncated"
+    if not response.get("natural_stop"):
+        return "non_natural_stop"
+    text = response.get("visible_text", "").strip()
+    expected = task["expected"]
+    if task["category"] == "math":
+        if not re.fullmatch(r"-?(0|[1-9][0-9]*)", text, flags=re.ASCII):
+            return "format_error"
+        # Compare strings, avoiding Python's integer conversion length limit.
+        return "pass" if text == str(expected) else "incorrect"
+    if task["category"] == "json":
+        try:
+            value = json.loads(text, object_pairs_hook=unique_object,
+                               parse_constant=invalid_constant)
+        except (ValueError, RecursionError):
+            return "format_error"
+        try:
+            return "pass" if same_json(value, expected) else "incorrect"
+        except RecursionError:
+            return "format_error"
+    if task["category"] == "instruction":
+        return "pass" if text == expected else "incorrect"
+    raise ValueError("Unknown task category")
+
+
+def summarize(rows):
+    counts = Counter(r["outcome"] for r in rows)
+    attempted = [r for r in rows if r["outcome"] != "skipped"]
+    timing = [r["latency_s"] for r in attempted if r.get("latency_s") is not None]
+    by_category = {}
+    for category in sorted({r["category"] for r in rows}):
+        group = [r for r in rows if r["category"] == category]
+        passed = sum(r["outcome"] == "pass" for r in group)
+        by_category[category] = {"passed": passed, "planned": len(group),
+                                 "attempted": sum(r["outcome"] != "skipped" for r in group),
+                                 "pass_rate": passed / len(group)}
+    return {"planned": len(rows), "attempted": len(attempted), "passed": counts["pass"],
+            "pass_rate": counts["pass"] / len(rows) if rows else None,
+            "counts": dict(counts), "median_latency_s": statistics.median(timing) if timing else None,
+            "by_category": by_category}
+
+
+def skipped(task, reason):
+    return {"task_id": task["id"], "category": task["category"],
+            "outcome": "skipped", "error": reason}
+
+
+def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None):
+    reason = preflight(endpoint, timeout)
+    rows = []
+    fatal = {"transport_error", "stream_error", "invalid_stream", "incomplete_stream"}
+    for task in tasks:
+        if reason:
+            row = skipped(task, reason)
+        else:
+            result = benchmark_request(endpoint, task["prompt"], max_tokens, timeout, capture_text=True)
+            outcome = grade(task, result)
+            # Never persist generated text, hidden reasoning, URLs or credentials.
+            row = {"task_id": task["id"], "category": task["category"],
+                   "outcome": outcome, **{k: result.get(k) for k in
+                   ("error", "latency_s", "ttft_s", "completion_tokens", "reasoning_tokens", "finish_reason")}}
+            error = result.get("error")
+            if error in fatal or (error and error.startswith("http_")):
+                reason = "circuit_open_" + error
+        rows.append(row)
+        if on_result:
+            on_result(row)
+    return {"endpoint": endpoint["name"], "model": endpoint["model"],
+            "max_tokens": max_tokens, "stop_reason": reason,
+            "summary": summarize(rows), "tasks": rows}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--category", choices=["math", "json", "instruction"], nargs="+")
+    parser.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
+    parser.add_argument("--max-tokens", type=int, default=2048)
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--output", default="results/evaluation.json")
+    parser.add_argument("--html", help="Optional offline evaluation report")
+    args = parser.parse_args(argv)
+    if not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("Invalid token budget or timeout")
+    if args.limit is not None and args.limit < 1:
+        parser.error("Limit must be positive")
+    output = Path(args.output)
+    if output.resolve() == Path(args.config).resolve() or (args.html and
+            Path(args.html).resolve() in (output.resolve(), Path(args.config).resolve())):
+        parser.error("Config and output paths must be distinct")
+    try:
+        endpoints = load_config(args.config)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        parser.error(f"Invalid configuration: {exc}")
+    tasks = [t for t in TASKS if not args.category or t["category"] in args.category]
+    if args.limit:
+        tasks = tasks[:args.limit]
+    report = {"schema_version": 1, "kind": "model_evaluation", "suite": SUITE_VERSION,
+              "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
+              "task_ids": [t["id"] for t in tasks], "results": []}
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    def save():
+        tmp = output.with_suffix(output.suffix + ".tmp")
+        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        tmp.replace(output)
+
+    for ep in endpoints:
+        budget = ep.get("max_tokens", args.max_tokens)
+        partial = {"endpoint": ep["name"], "model": ep["model"], "max_tokens": budget,
+                   "enable_thinking": ep.get("enable_thinking"), "complete": False, "tasks": []}
+        report["results"].append(partial)
+
+        def checkpoint(row):
+            partial["model"] = ep["model"]
+            partial["tasks"].append(row)
+            # Include unattempted tasks in the denominator of partial reports.
+            remaining = tasks[len(partial["tasks"]):]
+            partial["summary"] = summarize(partial["tasks"] + [skipped(t, "pending") for t in remaining])
+            print(f"{ep['name']} {row['task_id']}: {row['outcome']}", flush=True)
+            save()
+
+        result = evaluate_endpoint(ep, tasks, budget, args.timeout, checkpoint)
+        partial.update(result)
+        partial["complete"] = True
+        save()
+        s = partial["summary"]
+        print(f"{ep['name']}: {s['passed']}/{s['planned']} passed", flush=True)
+    if args.html:
+        from .eval_report import write_html
+        write_html(report, args.html)
+        print(f"HTML: {args.html}")
+    print(f"Report: {output}")
+    # A low score is a result, not a program error. Infrastructure failure is nonzero.
+    return int(any(r["summary"]["counts"].get("skipped", 0) or
+                   r["summary"]["counts"].get("request_error", 0) for r in report["results"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
