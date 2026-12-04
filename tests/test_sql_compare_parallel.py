@@ -31,6 +31,10 @@ class SQLTests(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises((sqlite3.Error,ValueError)):
                 execute_sql(sql,FIXTURES[0])
 
+    def test_multistatement_grade(self):
+        task=SQL_TASKS[0]
+        self.assertEqual(grade_sql(task,"SELECT 1; DROP TABLE queries"),"sql_error")
+
     def test_normalization(self):
         task=SQL_TASKS[0]
         r={"ok":True,"natural_stop":True,"visible_text":"\x60\x60\x60sql\n"+task["reference"]+"\n\x60\x60\x60"}
