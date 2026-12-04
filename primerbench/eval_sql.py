@@ -57,8 +57,10 @@ TABLES = {"clusters": {"id","name","region"}, "queries": {"id","cluster_id","sta
 def authorizer(action, arg1, arg2, db, source):
     if action == sqlite3.SQLITE_SELECT:
         return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_READ and db == "main" and arg1 in TABLES and (arg2 in TABLES[arg1] or arg2 == ""):
-        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_READ and arg1 in TABLES:
+        # SQLite reports table-only reads (e.g. COUNT(*)) with db=None.
+        if (db == "main" and arg2 in TABLES[arg1]) or (db in ("main", None) and arg2 == ""):
+            return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in ALLOWED_FUNCTIONS:
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
