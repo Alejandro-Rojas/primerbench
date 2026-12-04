@@ -151,3 +151,32 @@ python3 -m primerbench.eval_report results/evaluation.json --output results/eval
 ```
 
 The initial suite is a small functional smoke suite, not a comprehensive measure of intelligence or a standardized benchmark. Scores include strict formatting, reasoning budget and endpoint availability effects. Do not rank unlike suites or incomplete runs as equivalent. No generated code execution, tool-calling evaluation, SQL execution, external judge or long-context suite has been added yet. Review local reports before publishing.
+
+
+### Expanded evaluation suite: core-v2
+
+The original 15-task core-v1 remains the default. Select `--suite core-v2` for 80 tasks: 20 math, 20 JSON, 20 instruction following and 20 native tool selection/argument checks. The original tasks remain unchanged and the additional tasks are deterministic synthetic variants, not a standardized intelligence benchmark.
+
+```bash
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite core-v2 --category tool --limit 4 --max-tokens 2048 \
+  --output results/tool-smoke.json --html results/tool-smoke.html
+
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite core-v2 --max-tokens 2048 \
+  --output results/evaluation-v2.json --html results/evaluation-v2.html
+```
+
+Tool evaluations use the native OpenAI-style nonstreaming tools request with auto tool selection. The grader expects exactly one function call, the correct function name, exact typed JSON arguments and a tool_calls finish reason. No tool is actually invoked; this measures tool selection, not execution or multi-step agent success. Some serving backends may require a model-specific tool parser; an HTTP error opens the existing circuit breaker. Tool calls that are absent or malformed do not pass. Nonstreaming tool tasks do not report TTFT; their end-to-end latency should not be treated as directly equivalent to streaming measurements.
+
+By default generated responses are not saved. Add `--capture-failures` only when debugging synthetic tasks to include up to 4000 characters of failed visible responses or returned tool-call JSON in the local JSON report. This diagnostic content is untrusted and could contain sensitive data; do not commit or share it without inspection. The HTML omits the diagnostic content. Keep results in the ignored results/ directory.
+
+Initial core-v1 experiment (three local endpoints, 15 tasks each, 2048-token budgets):
+
+| Endpoint | Math | JSON | Instruction | Total | Median attempted latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 5090 Ornith | 5/5 | 3/5 | 5/5 | 13/15 | 0.157 s |
+| RTX 5090 Qwen | 3/5 | 5/5 | 5/5 | 13/15 | 0.203 s |
+| GB10 Inkling | 5/5 | 5/5 | 5/5 | 15/15 | 1.280 s |
+
+All 45 tasks were attempted; 41 passed. Ornith had two format errors, Qwen two incorrect math answers. Source: user-generated core-v1 HTML report from December 3, 2026. The raw failed outputs were not retained. These are small-sample task-specific results, not general rankings. No core-v2 scores are available yet. Python execution, SQL execution, retrieval and multi-step agent evaluations are still future work.
