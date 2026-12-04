@@ -7,6 +7,7 @@ from urllib.parse import urlsplit,parse_qs
 from .history import DEFAULT_DB,list_runs,get_run
 from .compare import compare_reports
 from .routing import recommend
+from .diagnostics import failure_counts
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>PrimerBench | Experiment lab</title>
@@ -47,7 +48,7 @@ async function refresh(){const runs=await api('/api/runs');el('history').replace
  if(!runs.length)el('history').append(make('p','No reports yet. Import saved JSON with primerbench.history.'));}
 el('refresh').onclick=act(refresh);
 el('details').onclick=act(async()=>{const r=await api('/api/runs/'+selected('run')),d=el('detail');d.replaceChildren(make('p',r.created_at+' | '+r.kind+' | '+(r.suite||'')+' | '+(r.normalization||'')));
- if(r.kind==='model_evaluation'){table(d,['Endpoint','Model','Category','Strict','Normalized','Attempted'],r.results.flatMap(x=>Object.entries(x.summary.by_category||{}).map(([k,s])=>[x.endpoint,x.model,k,pct(s.pass_rate),pct(s.normalized_pass_rate),s.attempted+'/'+s.planned])));}
+ if(r.kind==='model_evaluation'){table(d,['Endpoint','Model','Category','Strict','Normalized','Attempted'],r.results.flatMap(x=>Object.entries(x.summary.by_category||{}).map(([k,s])=>[x.endpoint,x.model,k,pct(s.pass_rate),pct(s.normalized_pass_rate),s.attempted+'/'+s.planned])));d.append(make('h3','Failure diagnostics'));table(d,['Endpoint','Diagnostic','Count'],r.results.flatMap(x=>Object.entries(x.failure_diagnostics||{}).map(([k,n])=>[x.endpoint,k,n])));}
  else{table(d,['Endpoint','Model','Concurrency','Success','Throughput tok/s','TTFT s','P50 s'],r.cases.map(x=>[x.endpoint,x.model,x.concurrency,x.summary.successes+'/'+x.summary.attempts,x.summary.aggregate_output_tokens_per_second,x.summary.ttft_s?.median,x.summary.latency_s?.median]));}});
 el('compare').onclick=act(async()=>{const r=await api('/api/compare?'+params({baseline:selected('baseline'),candidate:selected('candidate')})),d=el('comparison');d.replaceChildren();r.warnings.forEach(w=>d.append(make('p',w)));for(const c of r.cases){d.append(make('h3',c.case.join(' / ')+' — '+c.status));if(c.metrics.length)table(d,['Metric','Before','After','Delta','Direction'],c.metrics.map(m=>[m.metric,m.before,m.after,m.delta,m.direction]));if(c.fixed_tasks?.length)d.append(make('p','Fixed: '+c.fixed_tasks.join(', ')));if(c.regressed_tasks?.length)d.append(make('p','Regressed: '+c.regressed_tasks.join(', ')));}});
 el('route').onclick=act(async()=>{const r=await api('/api/recommend?'+params({run:selected('run'),category:selected('category'),mode:selected('mode'),accuracy:Number(el('accuracy').value)/100,minimum:el('minimum').value})),d=el('routing');d.replaceChildren(make('h3',r.selected?'Recommended: '+r.selected.endpoint:'No recommendation'),make('p',r.reason));
@@ -72,7 +73,11 @@ def api_response(db,path):
     if url.path=="/api/runs":
         return 200,list_runs(db)
     if url.path.startswith("/api/runs/"):
-        return 200,load(url.path.split("/")[-1])
+        r=load(url.path.split("/")[-1])
+        if r.get("kind")=="model_evaluation":
+            for endpoint in r["results"]:
+                endpoint["failure_diagnostics"]=failure_counts(endpoint["tasks"],endpoint.get("max_tokens"))
+        return 200,r
     if url.path=="/api/compare":
         return 200,compare_reports(load(one("baseline")),load(one("candidate")))
     if url.path=="/api/recommend":
