@@ -89,26 +89,52 @@ def grade(task, response):
     raise ValueError("Unknown task category")
 
 
+def normalized_grade(task, response, strict_outcome=None):
+    """Allow only one whole-answer Markdown wrapper, never extract an answer."""
+    strict = grade(task, response) if strict_outcome is None else strict_outcome
+    if strict != "format_error":
+        return strict
+    text = response.get("visible_text", "").strip()
+    if task["category"] == "math":
+        match = re.fullmatch(r"\*\*(-?(?:0|[1-9][0-9]*))\*\*", text, flags=re.ASCII)
+    elif task["category"] == "json":
+        match = re.fullmatch(r"\x60{3}(?:json)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
+                             flags=re.DOTALL | re.IGNORECASE)
+    else:
+        return strict
+    if match is None:
+        return strict
+    return grade(task, {**response, "visible_text": match.group(1)})
+
+
 def summarize(rows):
     counts = Counter(r["outcome"] for r in rows)
+    normalized = Counter(r.get("normalized_outcome", r["outcome"]) for r in rows)
     attempted = [r for r in rows if r["outcome"] != "skipped"]
     timing = [r["latency_s"] for r in attempted if r.get("latency_s") is not None]
     by_category = {}
     for category in sorted({r["category"] for r in rows}):
         group = [r for r in rows if r["category"] == category]
         passed = sum(r["outcome"] == "pass" for r in group)
+        normalized_passed = sum(r.get("normalized_outcome", r["outcome"]) == "pass" for r in group)
         by_category[category] = {"passed": passed, "planned": len(group),
+                                 "normalized_passed": normalized_passed,
+                                 "normalized_pass_rate": normalized_passed / len(group),
                                  "attempted": sum(r["outcome"] != "skipped" for r in group),
                                  "pass_rate": passed / len(group)}
     return {"planned": len(rows), "attempted": len(attempted), "passed": counts["pass"],
             "pass_rate": counts["pass"] / len(rows) if rows else None,
+            "normalized_passed": normalized["pass"],
+            "normalized_pass_rate": normalized["pass"] / len(rows) if rows else None,
+            "format_recovered": normalized["pass"] - counts["pass"],
+            "normalized_counts": dict(normalized),
             "counts": dict(counts), "median_latency_s": statistics.median(timing) if timing else None,
             "by_category": by_category}
 
 
 def skipped(task, reason):
     return {"task_id": task["id"], "category": task["category"],
-            "outcome": "skipped", "error": reason}
+            "outcome": "skipped", "normalized_outcome": "skipped", "error": reason}
 
 
 def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capture_failures=False):
@@ -123,9 +149,10 @@ def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capt
                       if task["category"] == "tool" else
                       benchmark_request(endpoint, task["prompt"], max_tokens, timeout, capture_text=True))
             outcome = grade(task, result)
+            normalized = normalized_grade(task, result, outcome)
             # Generated text is omitted by default; opt-in diagnostics are local only.
             row = {"task_id": task["id"], "category": task["category"],
-                   "outcome": outcome, **{k: result.get(k) for k in
+                   "outcome": outcome, "normalized_outcome": normalized, **{k: result.get(k) for k in
                    ("error", "latency_s", "ttft_s", "completion_tokens", "reasoning_tokens", "finish_reason")}}
             if capture_failures and outcome != "pass":
                 if task["category"] == "tool":
@@ -175,7 +202,7 @@ def main(argv=None):
         parser.error("No tasks selected; tool tests require --suite core-v2")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 1, "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
+    report = {"schema_version": 2, "normalization": "markdown-wrapper-v1", "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
               "task_ids": [t["id"] for t in tasks], "results": []}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -197,7 +224,8 @@ def main(argv=None):
             # Include unattempted tasks in the denominator of partial reports.
             remaining = tasks[len(partial["tasks"]):]
             partial["summary"] = summarize(partial["tasks"] + [skipped(t, "pending") for t in remaining])
-            print(f"{ep['name']} {row['task_id']}: {row['outcome']}", flush=True)
+            print(f"{ep['name']} {len(partial['tasks'])}/{len(tasks)} {row['task_id']}: "
+                  f"strict={row['outcome']} normalized={row['normalized_outcome']}", flush=True)
             save()
 
         result = evaluate_endpoint(ep, tasks, budget, args.timeout, checkpoint, args.capture_failures)
@@ -205,7 +233,8 @@ def main(argv=None):
         partial["complete"] = True
         save()
         s = partial["summary"]
-        print(f"{ep['name']}: {s['passed']}/{s['planned']} passed", flush=True)
+        print(f"{ep['name']}: strict {s['passed']}/{s['planned']}; "
+              f"normalized {s['normalized_passed']}/{s['planned']}", flush=True)
     if args.html:
         from .eval_report import write_html
         write_html(report, args.html)
