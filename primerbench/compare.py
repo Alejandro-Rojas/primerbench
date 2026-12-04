@@ -4,6 +4,7 @@ import html
 import json
 import math
 from pathlib import Path
+from .contracts import atomic_json
 
 
 def numeric(v):
@@ -39,6 +40,12 @@ def compare_reports(baseline, candidate):
     if eval_mode:
         if baseline.get("suite") != candidate.get("suite") or baseline.get("task_ids") != candidate.get("task_ids"):
             raise ValueError("Evaluation suites and ordered task IDs must match")
+        for field in ("task_sha256","dataset_sha256"):
+            a_hash,b_hash=baseline.get(field),candidate.get(field)
+            if a_hash and b_hash and a_hash!=b_hash:
+                raise ValueError("Evaluation fingerprint differs: "+field)
+            if field=="task_sha256" and not (a_hash and b_hash):
+                warnings.append("One or both reports lack task fingerprints; task IDs alone cannot verify identical questions.")
         if baseline.get("temperature") != candidate.get("temperature"):
             raise ValueError("Evaluation temperature differs")
         key = lambda r: (r["endpoint"],)
@@ -60,7 +67,7 @@ def compare_reports(baseline, candidate):
             rows.append({"case":list(k),"status":"unmatched","metrics":[]})
             continue
         a,b = left[k],right[k]
-        changes = [field for field in ("model","max_tokens","enable_thinking") if a.get(field) != b.get(field)]
+        changes = [field for field in ("model","max_tokens","enable_thinking","model_revision","engine_revision") if a.get(field) != b.get(field)]
         row = {"case":list(k),"status":"configuration_changed" if changes else "matched",
                "changed_fields":changes,"metrics":[]}
         rows.append(row)
@@ -150,7 +157,7 @@ def main(argv=None):
         p.error(str(exc))
     path=Path(args.output)
     path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
+    atomic_json(path,report)
     if args.html:
         write_html(report,args.html)
     for case in report["cases"]:
