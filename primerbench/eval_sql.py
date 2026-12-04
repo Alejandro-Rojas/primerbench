@@ -89,7 +89,12 @@ def execute_sql(sql, fixture):
             calls += 1
             return int(calls > 100)
         conn.set_progress_handler(guard,100)
-        rows = conn.execute(sql).fetchmany(101)
+        try:
+            rows = conn.execute(sql).fetchmany(101)
+        except sqlite3.Warning as exc:
+            # Python 3.10 raises Warning for multiple SQL statements;
+            # later versions raise ProgrammingError. Reject both safely.
+            raise ValueError("SQL statement rejected") from exc
         if len(rows)>100:
             raise ValueError("too many rows")
         return rows
