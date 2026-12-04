@@ -348,3 +348,7 @@ python3 -m primerbench.eval_report results/gsm8k-thinking-100.json \
 ```
 
 The local dashboard derives the same diagnostics from archived task metadata. The source JSON and SQLite history are unchanged; historical scores retain their original meaning.
+
+### Private dashboard deployment
+
+See [Security and private deployment](docs/security-and-deployment.md) for the trust model, release security checklist, and loopback-only VM deployment via SSH tunneling. The dashboard is a single-operator tool, not an authenticated public web service.
