@@ -73,7 +73,7 @@ Raw results remain local by default. Reports omit endpoint URLs, API keys, raw p
 - [ ] Matched-model hardware comparisons
 - [x] Optional NVIDIA SMI telemetry collector (live sensor validation pending)
 - [x] Native NInfer HTTP engine metrics (validated on both RTX 5090 endpoints)
-- [ ] Native SGLang engine metrics
+- [x] Native SGLang engine metrics adapter (live validation pending)
 - [ ] Tool-call correctness and structured-output evaluation
 - [x] Offline interactive HTML comparisons
 - [ ] Representative workload suites and repeat trials
@@ -127,7 +127,7 @@ python3 -m primerbench --config config.local.json --requests 5 \
   --output results/engine-metrics.json --html results/engine-metrics.html
 ```
 
-The adapter reads an allowlist of NInfer scalar metrics and reports generation/decode token deltas, prompt cache ratio, speculative draft acceptance ratio, fallback steps, readiness and configured lanes. Counter comparisons require matching server start timestamps and nondecreasing counters; restarted or reset counters are not used to calculate ratios. Missing endpoints, missing metrics and zero denominators remain unavailable. Optional scrapes do not fail otherwise successful inference cases. Snapshots are taken outside the timed benchmark but can include concurrent work from other clients; these metrics cannot establish exclusive attribution to PrimerBench. No raw metric labels or endpoint addresses are saved by the adapter. SGLang is not yet supported by this adapter. Physical GPU telemetry remains a separate optional collector. Keep the explicit concurrency cap conservative even if the server advertises more lanes.
+The adapter reads an allowlist of NInfer scalar metrics and reports generation/decode token deltas, prompt cache ratio, speculative draft acceptance ratio, fallback steps, readiness and configured lanes. Counter comparisons require matching server start timestamps and nondecreasing counters; restarted or reset counters are not used to calculate ratios. Missing endpoints, missing metrics and zero denominators remain unavailable. Optional scrapes do not fail otherwise successful inference cases. Snapshots are taken outside the timed benchmark but can include concurrent work from other clients; these metrics cannot establish exclusive attribution to PrimerBench. No raw metric labels or endpoint addresses are saved by the adapter. SGLang is supported by the expanded adapter described below; live validation is pending. Physical GPU telemetry remains a separate optional collector. Keep the explicit concurrency cap conservative even if the server advertises more lanes.
 
 
 
@@ -180,3 +180,19 @@ Initial core-v1 experiment (three local endpoints, 15 tasks each, 2048-token bud
 | GB10 Inkling | 5/5 | 5/5 | 5/5 | 15/15 | 1.280 s |
 
 All 45 tasks were attempted; 41 passed. Ornith had two format errors, Qwen two incorrect math answers. Source: user-generated core-v1 HTML report from December 3, 2026. The raw failed outputs were not retained. These are small-sample task-specific results, not general rankings. No core-v2 scores are available yet. Python execution, SQL execution, retrieval and multi-step agent evaluations are still future work.
+
+
+### SGLang engine observability (GB10)
+
+The same `--engine-metrics` flag now auto-detects SGLang's native root `/metrics` endpoint in addition to NInfer. See [SGLang production metrics](https://github.com/sgl-project/sglang/blob/main/docs/docs/references/production_metrics.mdx) for metric definitions. No SSH or additional monitoring stack is required when the endpoint is already enabled.
+
+The adapter captures allowlisted prompt, generation and cached-token counters when exported, plus running/queued requests, token-pool usage, cache-hit rate and generation throughput gauges. It does not treat SGLang's cache-hit gauge as NInfer's measured-window counter ratio, or KV token-pool usage as GPU memory utilization. Gauges are before/after snapshots, not averages or peaks. Labeled series are accepted only when unambiguous; multiple label groups are omitted rather than blindly added. Series identity is compared using label hashes, not stored raw labels. Decreasing counters are rejected. SGLang deltas are marked `monotonic_epoch_unverified` because its multiprocess metrics export may not provide a reliable engine lifecycle timestamp; a reset followed by sufficient activity could escape detection. These provisional deltas and gauge values are server-wide.
+
+```bash
+python3 -m primerbench --config config.gb10.local.json \
+  --requests 3 --concurrency 1 --warmup 1 --max-tokens 1024 \
+  --engine-metrics --prompt "Explain Kubernetes in two sentences." \
+  --output results/gb10-metrics-smoke.json --html results/gb10-metrics-smoke.html
+```
+
+Use matching workloads for performance comparison; older benchmark files cannot retroactively acquire engine metrics. Physical GPU sensors remain separate. Parser tests use synthetic Prometheus fixtures; the exact deployed SGLang version and live GB10 metric labels still need validation.
