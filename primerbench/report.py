@@ -117,6 +117,33 @@ def telemetry_html(reports):
     return "".join(blocks)
 
 
+def engine_html(reports):
+    rows = []
+    def pct(x):
+        return "—" if number(x) is None else f"{100*x:.1f}%"
+    for report in reports:
+        for case in report["cases"]:
+            m = case.get("engine_metrics")
+            if m is None:
+                continue
+            b, a, d = m["before"], m["after"], m["deltas"]
+            cells = [case["endpoint"], workload(case, report), case["concurrency"],
+                     m["status"], b.get("error") or a.get("error") or "—",
+                     count(b["values"].get("max_concurrency")),
+                     count(d.get("generation_tokens_total")),
+                     count(d.get("decode_tokens_total")),
+                     pct(m.get("cache_ratio")), pct(m.get("draft_acceptance_ratio")),
+                     count(d.get("spec_decode_fallback_steps_total"))]
+            rows.append("<tr>" + "".join(f"<td>{esc(x)}</td>" for x in cells) + "</tr>")
+    if not rows:
+        return "<p>No engine snapshots supplied. Run a new benchmark with --engine-metrics.</p>"
+    headers = ["Endpoint", "Workload", "Concurrency", "Delta status", "Scrape error",
+               "Configured lanes", "Generation tokens", "Decode tokens", "Prompt cache ratio",
+               "Draft acceptance", "Fallback steps"]
+    return "<div class='table'><table><thead><tr>" + "".join(
+        f"<th>{esc(h)}</th>" for h in headers) + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+
+
 def write_html(reports, output, telemetry=None):
     rows, skipped = normalize(reports)
     cards = []
@@ -183,6 +210,7 @@ td,th{text-align:left;padding:12px;border-bottom:1px solid var(--line);white-spa
     page += '<h2>Detailed results</h2><div class="table"><table><thead><tr>'+''.join('<th>'+h+'</th>' for h in headings)+'</tr></thead><tbody>'+''.join(table)+'</tbody></table></div>'
     page += '<p>Historical finish counts are recovered when individual sample records support them. Missing timing or token metrics remain unknown.</p><h2>Skipped cases</h2>'
     page += '<ul>'+''.join('<li>'+esc(x)+'</li>' for x in skipped)+'</ul>' if skipped else '<p>No skipped cases recorded.</p>'
+    page += '<h2>Inference engine metrics</h2><p>Unfiltered server-wide counter changes during measured case windows. Other clients may contribute. Restarted or reset counters are not compared. These are not physical GPU sensors.</p>'+engine_html(reports)
     page += '<h2>GPU telemetry</h2><p>Separate host sampling windows; these summaries are not automatically attributed to individual inference cases. Unsupported sensors are shown as unknown.</p>'+telemetry_html(telemetry or [])
     page += """</main><script>
 const keys=['workload','endpoint','concurrency'];
