@@ -162,6 +162,7 @@ def engine_html(reports):
                "Running before → after", "Queued before → after", "SGLang cache hit gauge before → after",
                "SGLang token pool usage before → after", "SGLang throughput gauge before → after (tok/s)"]
     return ("<p>SGLang monotonic counter deltas are provisional: server lifecycle identity is not verified. "
+            "SGLang prompt/generation counters exclude explicitly nonstreaming series; cached tokens may cover both modes. "
             "Gauges are scrape-time values, not case averages or peaks. Token accounting differs by backend.</p>"
             "<div class='table'><table><thead><tr>" + "".join(
         f"<th>{esc(h)}</th>" for h in headers) + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
