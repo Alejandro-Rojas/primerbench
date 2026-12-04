@@ -8,11 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .cli import benchmark_request, load_config, preflight
-from .eval_tasks import TASKS
-from .eval_expanded import EXPANDED_TASKS
 from .eval_tools import tool_request
-from .eval_sql import SQL_TASKS
-from .eval_advanced import EXTRA_TASKS
+from .datasets import SUITES, GSM8K_SUITE, load_gsm8k, fingerprint
+from .contracts import atomic_json, validate_paths, provenance, revision_fields
 
 
 # Compatibility exports for existing callers.
@@ -89,7 +87,8 @@ def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capt
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--suite", choices=["core-v1", "core-v2", "core-v3", "core-v4"], default="core-v1")
+    parser.add_argument("--suite", choices=[*SUITES, GSM8K_SUITE], default="core-v1")
+    parser.add_argument("--dataset", help="Verified original GSM8K test.jsonl (required for gsm8k-number-v1)")
     parser.add_argument("--category", choices=["math", "json", "instruction", "tool", "sql", "python", "infra", "context"], nargs="+")
     parser.add_argument("--capture-failures", action="store_true", help="Opt in to local bounded failure output in JSON; review before sharing")
     parser.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
@@ -104,39 +103,33 @@ def main(argv=None):
     if args.limit is not None and args.limit < 1:
         parser.error("Limit must be positive")
     output = Path(args.output)
-    if output.resolve() == Path(args.config).resolve() or (args.html and
-            Path(args.html).resolve() in (output.resolve(), Path(args.config).resolve())):
-        parser.error("Config and output paths must be distinct")
-    if args.database and Path(args.database).resolve() in {output.resolve(), Path(args.config).resolve(),
-            *([Path(args.html).resolve()] if args.html else [])}:
-        parser.error("Database path must be distinct from config and reports")
     try:
+        validate_paths(args.config, args.dataset, args.output, args.html, args.database)
         endpoints = load_config(args.config)
+        if (args.suite == GSM8K_SUITE) != (args.dataset is not None):
+            raise ValueError("--dataset must be supplied exactly when using gsm8k-number-v1")
+        source, dataset_sha = load_gsm8k(args.dataset) if args.dataset else (SUITES[args.suite], None)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        parser.error(f"Invalid configuration: {exc}")
-    source = {"core-v1": TASKS, "core-v2": EXPANDED_TASKS,
-              "core-v3": EXPANDED_TASKS + SQL_TASKS,
-              "core-v4": EXPANDED_TASKS + SQL_TASKS + EXTRA_TASKS}[args.suite]
+        parser.error(f"Invalid configuration or dataset: {exc}")
     tasks = [t for t in source if not args.category or t["category"] in args.category]
     if not tasks:
         parser.error("No tasks selected; use core-v2 for tools, core-v3 for SQL, core-v4 for Python/infra/context")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 2, "normalization": ("markdown-wrapper-v4" if any(t["category"] in ("python", "infra") for t in tasks) else
+    report = {"schema_version": 2, "normalization": ("gsm8k-number-v1" if args.suite == GSM8K_SUITE else "markdown-wrapper-v4" if any(t["category"] in ("python", "infra") for t in tasks) else
                   "markdown-wrapper-v2" if any(t["category"] == "sql" for t in tasks) else "markdown-wrapper-v1"), "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
-              "task_ids": [t["id"] for t in tasks], "results": []}
+              "task_ids": [t["id"] for t in tasks], "task_sha256": fingerprint(tasks),
+              "dataset_sha256": dataset_sha, "provenance": provenance(), "results": []}
     output.parent.mkdir(parents=True, exist_ok=True)
 
     def save():
-        tmp = output.with_suffix(output.suffix + ".tmp")
-        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-        tmp.replace(output)
+        atomic_json(output, report)
 
     for ep in endpoints:
         budget = ep.get("max_tokens", args.max_tokens)
         partial = {"endpoint": ep["name"], "model": ep["model"], "max_tokens": budget,
-                   "enable_thinking": ep.get("enable_thinking"), "complete": False, "tasks": []}
+                   "enable_thinking": ep.get("enable_thinking"), **revision_fields(ep), "complete": False, "tasks": []}
         report["results"].append(partial)
 
         def checkpoint(row):
