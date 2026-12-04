@@ -95,9 +95,33 @@ def grade(task, response):
     raise ValueError("Unknown task category")
 
 
+def infra_selection(task, text):
+    """Extract only an explicit leading choice; do not grade its explanation."""
+    # Require the answer header to be a whole first paragraph. Never search
+    # the explanation for letters or match against the expected answer.
+    first = re.split(r"\r?\n[ \t]*\r?\n", text, maxsplit=1)[0].strip()
+    if "\n" in first or "\r" in first:
+        return None
+    if first.startswith("**") and first.endswith("**"):
+        first = first[2:-2].strip()
+    else:
+        first = re.sub(r"^\*\*([ABC]\.)\*\*[ \t]+", r"\1 ", first)
+    if re.fullmatch(r"[ABC]", first):
+        return first
+    match = re.fullmatch(r"([ABC])\.[ \t]+(.+)", first)
+    if match and task.get("options", {}).get(match[1]) == match[2]:
+        return match[1]
+    return None
+
+
 def normalized_grade(task, response, strict_outcome=None):
-    """Allow only one whole-answer Markdown wrapper, never extract an answer."""
+    """Apply versioned, narrow format recovery without fixing wrong answers."""
     strict = grade(task, response) if strict_outcome is None else strict_outcome
+    if task["category"] == "infra" and strict == "incorrect":
+        selection = infra_selection(task, response.get("visible_text", "").strip())
+        if selection is None:
+            return strict
+        return grade(task, {**response, "visible_text": selection})
     if strict != "format_error":
         return strict
     text = response.get("visible_text", "").strip()
@@ -106,6 +130,8 @@ def normalized_grade(task, response, strict_outcome=None):
     elif task["category"] == "python":
         match = re.fullmatch(r"\x60{3}(?:python|py)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
                              flags=re.DOTALL | re.IGNORECASE)
+        if match is None:
+            match = re.fullmatch(r"\x60([^\x60\r\n]+)\x60", text)
     elif task["category"] == "sql":
         match = re.fullmatch(r"\x60{3}(?:sql)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
                              flags=re.DOTALL | re.IGNORECASE)
@@ -220,7 +246,7 @@ def main(argv=None):
         parser.error("No tasks selected; use core-v2 for tools, core-v3 for SQL, core-v4 for Python/infra/context")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 2, "normalization": ("markdown-wrapper-v3" if any(t["category"] == "python" for t in tasks) else
+    report = {"schema_version": 2, "normalization": ("markdown-wrapper-v4" if any(t["category"] in ("python", "infra") for t in tasks) else
                   "markdown-wrapper-v2" if any(t["category"] == "sql" for t in tasks) else "markdown-wrapper-v1"), "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
               "task_ids": [t["id"] for t in tasks], "results": []}
