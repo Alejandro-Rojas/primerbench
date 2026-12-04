@@ -36,7 +36,7 @@ def sse_events(response):
         yield '\n'.join(data)
 
 
-def benchmark_request(endpoint, prompt, max_tokens, timeout):
+def benchmark_request(endpoint, prompt, max_tokens, timeout, *, capture_text=False):
     payload = {'model': endpoint['model'], 'messages': [{'role': 'user', 'content': prompt}],
                'stream': True, 'max_tokens': max_tokens, 'temperature': 0}
     if endpoint.get('include_usage', True):
@@ -53,6 +53,8 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
                   data=json.dumps(payload).encode(), headers=headers, method='POST')
     start = time.perf_counter()
     first = None
+    visible_parts = []
+    visible_chars = 0
     first_reasoning = None
     reasoning_tokens = None
     stream_completed = False
@@ -84,8 +86,17 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
                     delta = choice.get('delta') or {}
                     if (delta.get('reasoning_content') or delta.get('reasoning')) and first_reasoning is None:
                         first_reasoning = time.perf_counter()
-                    if delta.get('content') and first is None:
-                        first = time.perf_counter()
+                    content = delta.get('content')
+                    if content:
+                        if not isinstance(content, str):
+                            raise ValueError('Invalid visible content')
+                        if first is None:
+                            first = time.perf_counter()
+                        if capture_text:
+                            visible_chars += len(content)
+                            if visible_chars > 1_000_000:
+                                raise ValueError('Evaluation output too large')
+                            visible_parts.append(content)
                     if choice.get('finish_reason') is not None:
                         finish = choice['finish_reason']
         if not error and not (done or finish is not None):
@@ -107,7 +118,7 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
     if reasoning_tokens is not None and (tokens is None or reasoning_tokens > tokens):
         reasoning_tokens = None
     generated = [t for t in (first, first_reasoning) if t is not None]
-    return {'ok': error is None, 'error': error, 'latency_s': duration,
+    result = {'ok': error is None, 'error': error, 'latency_s': duration,
             'stream_completed': stream_completed,
             'natural_stop': error is None and finish == 'stop',
             'truncated': stream_completed and finish == 'length',
@@ -119,6 +130,9 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
             'completion_tokens': tokens, 'prompt_tokens': prompt_tokens,
             'finish_reason': finish,
             'output_tokens_per_request_second': tokens / duration if error is None and tokens is not None and duration > 0 else None}
+    if capture_text:
+        result['visible_text'] = ''.join(visible_parts)
+    return result
 
 
 def percentile(values, p):
