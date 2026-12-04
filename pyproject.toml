@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "primerbench"
-version = "0.4.0rc1"
+version = "0.4.0"
 description = "Inference performance, model evaluation and experiment history for OpenAI-compatible servers"
 requires-python = ">=3.10"
 dependencies = []
