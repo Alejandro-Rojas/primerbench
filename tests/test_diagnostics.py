@@ -72,6 +72,12 @@ class DiagnosticTests(unittest.TestCase):
             try:
                 with urlopen(base+"/",timeout=5) as response:
                     self.assertIn(b"PrimerBench",response.read())
+                    csp=response.headers["Content-Security-Policy"]
+                    self.assertNotIn("unsafe-inline",csp)
+                    self.assertIn("script-src 'sha256-",csp)
+                    self.assertIn("style-src 'sha256-",csp)
+                    self.assertEqual(response.headers["Referrer-Policy"],"no-referrer")
+                    self.assertEqual(response.headers["X-Frame-Options"],"DENY")
                 with urlopen(base+"/api/runs",timeout=5) as response:
                     self.assertEqual(json.load(response)[0]["id"],run)
                 with urlopen(base+"/api/runs/"+run,timeout=5) as response:
@@ -81,6 +87,12 @@ class DiagnosticTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     urlopen(Request(base+"/api/runs",headers={"Host":"example.invalid"}),timeout=5)
                 self.assertEqual(error.exception.code,403)
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(Request(base+"/api/runs",headers={"Origin":"https://example.invalid"}),timeout=5)
+                self.assertEqual(error.exception.code,403)
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(base+"/api/runs/extra/"+run,timeout=5)
+                self.assertEqual(error.exception.code,400)
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
