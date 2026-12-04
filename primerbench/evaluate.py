@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .cli import benchmark_request, load_config, preflight
-from .eval_tasks import TASKS, SUITE_VERSION
+from .eval_tasks import TASKS
+from .eval_expanded import EXPANDED_TASKS
+from .eval_tools import tool_request
 
 
 def unique_object(pairs):
@@ -43,6 +45,26 @@ def grade(task, response):
         return "request_error"
     if response.get("truncated"):
         return "truncated"
+    if task["category"] == "tool":
+        calls = response.get("tool_calls") or []
+        if not calls:
+            return "missing_tool_call"
+        if len(calls) != 1:
+            return "incorrect_tool_count"
+        if response.get("finish_reason") != "tool_calls":
+            return "non_natural_stop"
+        try:
+            call = calls[0]
+            if call["type"] != "function":
+                return "format_error"
+            function = call["function"]
+            if function["name"] != task["expected"]["name"]:
+                return "incorrect_tool"
+            arguments = json.loads(function["arguments"], object_pairs_hook=unique_object,
+                                   parse_constant=invalid_constant)
+            return "pass" if same_json(arguments, task["expected"]["arguments"]) else "incorrect_arguments"
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return "format_error"
     if not response.get("natural_stop"):
         return "non_natural_stop"
     text = response.get("visible_text", "").strip()
@@ -89,20 +111,29 @@ def skipped(task, reason):
             "outcome": "skipped", "error": reason}
 
 
-def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None):
+def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capture_failures=False):
     reason = preflight(endpoint, timeout)
     rows = []
-    fatal = {"transport_error", "stream_error", "invalid_stream", "incomplete_stream"}
+    fatal = {"transport_error", "stream_error", "invalid_stream", "incomplete_stream", "invalid_response"}
     for task in tasks:
         if reason:
             row = skipped(task, reason)
         else:
-            result = benchmark_request(endpoint, task["prompt"], max_tokens, timeout, capture_text=True)
+            result = (tool_request(endpoint, task, max_tokens, timeout)
+                      if task["category"] == "tool" else
+                      benchmark_request(endpoint, task["prompt"], max_tokens, timeout, capture_text=True))
             outcome = grade(task, result)
-            # Never persist generated text, hidden reasoning, URLs or credentials.
+            # Generated text is omitted by default; opt-in diagnostics are local only.
             row = {"task_id": task["id"], "category": task["category"],
                    "outcome": outcome, **{k: result.get(k) for k in
                    ("error", "latency_s", "ttft_s", "completion_tokens", "reasoning_tokens", "finish_reason")}}
+            if capture_failures and outcome != "pass":
+                if task["category"] == "tool":
+                    # Keep only bounded diagnostic fragments, never execute them.
+                    diagnostic = json.dumps(result.get("tool_calls", []), ensure_ascii=True)
+                else:
+                    diagnostic = result.get("visible_text", "")
+                row["failure_output"] = diagnostic[:4000] if isinstance(diagnostic, str) else ""
             error = result.get("error")
             if error in fatal or (error and error.startswith("http_")):
                 reason = "circuit_open_" + error
@@ -117,7 +148,9 @@ def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--category", choices=["math", "json", "instruction"], nargs="+")
+    parser.add_argument("--suite", choices=["core-v1", "core-v2"], default="core-v1")
+    parser.add_argument("--category", choices=["math", "json", "instruction", "tool"], nargs="+")
+    parser.add_argument("--capture-failures", action="store_true", help="Opt in to local bounded failure output in JSON; review before sharing")
     parser.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=120)
@@ -136,10 +169,13 @@ def main(argv=None):
         endpoints = load_config(args.config)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         parser.error(f"Invalid configuration: {exc}")
-    tasks = [t for t in TASKS if not args.category or t["category"] in args.category]
+    source = TASKS if args.suite == "core-v1" else EXPANDED_TASKS
+    tasks = [t for t in source if not args.category or t["category"] in args.category]
+    if not tasks:
+        parser.error("No tasks selected; tool tests require --suite core-v2")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 1, "kind": "model_evaluation", "suite": SUITE_VERSION,
+    report = {"schema_version": 1, "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
               "task_ids": [t["id"] for t in tasks], "results": []}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -164,7 +200,7 @@ def main(argv=None):
             print(f"{ep['name']} {row['task_id']}: {row['outcome']}", flush=True)
             save()
 
-        result = evaluate_endpoint(ep, tasks, budget, args.timeout, checkpoint)
+        result = evaluate_endpoint(ep, tasks, budget, args.timeout, checkpoint, args.capture_failures)
         partial.update(result)
         partial["complete"] = True
         save()
