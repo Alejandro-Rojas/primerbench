@@ -31,7 +31,7 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
 </style></head><body><main><p>PRIMERLINX LAB / MODEL EVALUATION</p><h1>Model evaluation leaderboard</h1>"""
     page += f"<p>Suite: {esc(report['suite'])} · {len(tasks)} tasks per endpoint · {esc(report['created_at'])}</p>"
     page += ("<p>Strict pass rate uses all selected tasks as denominator, including skipped and failed requests. "
-             "Normalized scoring permits only one enclosing Markdown wrapper on math or JSON; it does not repair wrong answers. "
+             "Normalized scoring permits only one enclosing Markdown wrapper on math, JSON or SQL; it does not repair wrong answers. "
              "Historical reports without normalized scores show unknown. This synthetic suite is not a general intelligence benchmark. "
              "Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>")
     for r in sorted(rows, key=lambda r: r["summary"]["pass_rate"] or 0, reverse=True):
@@ -74,7 +74,7 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
     for r in rows:
         for outcome, count in sorted(r["summary"]["counts"].items()):
             page += f"<tr><td>{esc(r['endpoint'])}</td><td>{esc(outcome)}</td><td>{count}</td></tr>"
-    page += "</tbody></table></div><p>This HTML contains task IDs, outcomes and timing/usage metadata. Generated text and tool calls are never executed. Optional failure diagnostics may be present in the local JSON report.</p></main></body></html>"
+    page += "</tbody></table></div><p>This HTML contains task IDs, outcomes and timing/usage metadata. Generated SQL is evaluated only on isolated synthetic SQLite fixtures; other generated text and tool calls are not executed. Optional failure diagnostics may be present in the local JSON report.</p></main></body></html>"
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page, encoding="utf-8")
