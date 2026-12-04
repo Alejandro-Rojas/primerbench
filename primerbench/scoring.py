@@ -1,5 +1,6 @@
 """Deterministic grading and versioned format normalization."""
 import json
+from decimal import Decimal, InvalidOperation
 import re
 from .eval_sql import grade_sql
 from .eval_advanced import grade_python
@@ -64,6 +65,13 @@ def grade(task, response):
     if task["category"] == "python":
         return grade_python(task, text)
     expected = task["expected"]
+    if task.get("grading") == "decimal-v1":
+        if len(text) > 128 or not re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", text, flags=re.ASCII):
+            return "format_error"
+        try:
+            return "pass" if Decimal(text) == Decimal(task["expected"]) else "incorrect"
+        except InvalidOperation:
+            return "format_error"
     if task["category"] == "math":
         if not re.fullmatch(r"-?(0|[1-9][0-9]*)", text, flags=re.ASCII):
             return "format_error"
@@ -114,7 +122,9 @@ def normalized_grade(task, response, strict_outcome=None):
     if strict != "format_error":
         return strict
     text = response.get("visible_text", "").strip()
-    if task["category"] == "math":
+    if task.get("grading") == "decimal-v1":
+        match = re.fullmatch(r"\*\*(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?)\*\*", text, flags=re.ASCII)
+    elif task["category"] == "math":
         match = re.fullmatch(r"\*\*(-?(?:0|[1-9][0-9]*))\*\*", text, flags=re.ASCII)
     elif task["category"] == "python":
         match = re.fullmatch(r"\x60{3}(?:python|py)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
