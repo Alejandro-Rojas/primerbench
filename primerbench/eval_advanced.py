@@ -166,7 +166,8 @@ for i,(scenario,correct,*wrong) in enumerate(INFRA_CASES,1):
     letters="ABC"
     INFRA_TASKS.append({"category":"infra","prompt":scenario+"\nChoose the best first diagnostic step. Return only A, B or C.\n"+
                         "\n".join(f"{l}. {o}" for l,o in zip(letters,options)),
-                        "expected":letters[options.index(correct)]})
+                        "expected":letters[options.index(correct)],
+                        "options":dict(zip(letters,options))})
 
 
 CONTEXT_TASKS=[]
