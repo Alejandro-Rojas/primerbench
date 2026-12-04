@@ -1,0 +1,84 @@
+"""Self-contained, offline evaluation leaderboard. No generated text is persisted."""
+import argparse
+import html
+import json
+from pathlib import Path
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def percent(value):
+    return "—" if value is None else f"{100*value:.1f}%"
+
+
+def write_html(report, output):
+    rows = report["results"]
+    categories = sorted({c for r in rows for c in r["summary"]["by_category"]})
+    tasks = report["task_ids"]
+    page = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrimerBench | Model evaluation</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:15px system-ui,sans-serif;background:#0b1423;color:#e2e8f0;margin:0;padding:clamp(16px,4vw,42px)}
+main{max-width:1400px;margin:auto}h1{color:#7dd3fc;font-size:36px}p{color:#a9bfd5;line-height:1.6;max-width:100ch}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+.card{background:#142337;border:1px solid #2a4058;border-radius:12px;padding:20px}
+.score{font-size:32px;font-weight:bold;margin:10px 0}.track{background:#263a51;border-radius:6px;height:12px;overflow:hidden}.fill{background:#38bdf8;height:100%}
+.table{overflow:auto;border:1px solid #2a4058;border-radius:10px}table{border-collapse:collapse;background:#142337;width:100%}
+td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px solid #2a4058}th{background:#213a54}
+.pass{color:#86efac}.fail{color:#fbbf24}.skip{color:#a9bfd5}
+</style></head><body><main><p>PRIMERLINX LAB / MODEL EVALUATION</p><h1>Model evaluation leaderboard</h1>"""
+    page += f"<p>Suite: {esc(report['suite'])} · {len(tasks)} tasks per endpoint · {esc(report['created_at'])}</p>"
+    page += "<p>Pass rate uses all selected tasks as denominator, including skipped and failed requests. This small strict-format suite is not a general intelligence benchmark. Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>"
+    for r in sorted(rows, key=lambda r: r["summary"]["pass_rate"] or 0, reverse=True):
+        s = r["summary"]
+        rate = s["pass_rate"]
+        width = 100 * rate if rate is not None else 0
+        latency = s["median_latency_s"]
+        page += (f"<article class='card'><strong>{esc(r['endpoint'])}</strong><p>{esc(r['model'])}</p>"
+                 f"<div class='score'>{percent(rate)}</div><div class='track'><div class='fill' style='width:{width:.3f}%'></div></div>"
+                 f"<p>{s['passed']}/{s['planned']} passed · {s['attempted']} attempted<br>"
+                 f"Budget: {esc(r['max_tokens'])} tokens · {'complete' if r.get('complete') else 'partial'}<br>"
+                 f"Median attempted latency: {f'{latency:.3f} s' if latency is not None else '—'}</p></article>")
+    page += "</div><h2>Category scores</h2><div class='table'><table><thead><tr><th>Endpoint</th>"
+    page += "".join(f"<th>{esc(c)}</th>" for c in categories) + "<th>Overall</th></tr></thead><tbody>"
+    for r in rows:
+        s = r["summary"]
+        page += f"<tr><td>{esc(r['endpoint'])}</td>"
+        for c in categories:
+            g = s["by_category"].get(c)
+            page += f"<td>{g['passed']}/{g['planned']}</td>" if g else "<td>—</td>"
+        page += f"<td>{s['passed']}/{s['planned']}</td></tr>"
+    page += "</tbody></table></div><h2>Task outcomes</h2><div class='table'><table><thead><tr><th>Task</th>"
+    page += "".join(f"<th>{esc(r['endpoint'])}</th>" for r in rows) + "</tr></thead><tbody>"
+    indexes = [{t["task_id"]: t for t in r["tasks"]} for r in rows]
+    for task in tasks:
+        page += f"<tr><td>{esc(task)}</td>"
+        for index in indexes:
+            outcome = index.get(task, {}).get("outcome", "pending")
+            cls = "pass" if outcome == "pass" else "skip" if outcome in ("skipped", "pending") else "fail"
+            page += f"<td class='{cls}'>{esc(outcome)}</td>"
+        page += "</tr>"
+    page += "</tbody></table></div><h2>Outcome counts</h2><div class='table'><table><thead><tr><th>Endpoint</th><th>Outcome</th><th>Count</th></tr></thead><tbody>"
+    for r in rows:
+        for outcome, count in sorted(r["summary"]["counts"].items()):
+            page += f"<tr><td>{esc(r['endpoint'])}</td><td>{esc(outcome)}</td><td>{count}</td></tr>"
+    page += "</tbody></table></div><p>Only task IDs, outcomes, and timing/usage metadata are recorded. Generated text is not executed or stored.</p></main></body></html>"
+    path = Path(output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page, encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report")
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    if Path(args.report).resolve() == Path(args.output).resolve():
+        parser.error("Output cannot overwrite input")
+    write_html(json.loads(Path(args.report).read_text()), args.output)
+
+
+if __name__ == "__main__":
+    main()
