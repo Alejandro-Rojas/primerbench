@@ -1,4 +1,4 @@
-"""Self-contained, offline evaluation leaderboard. No generated text is persisted."""
+"""Self-contained, offline evaluation leaderboard. No generated text is included in the HTML."""
 import argparse
 import html
 import json
@@ -64,7 +64,7 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
     for r in rows:
         for outcome, count in sorted(r["summary"]["counts"].items()):
             page += f"<tr><td>{esc(r['endpoint'])}</td><td>{esc(outcome)}</td><td>{count}</td></tr>"
-    page += "</tbody></table></div><p>Only task IDs, outcomes, and timing/usage metadata are recorded. Generated text is not executed or stored.</p></main></body></html>"
+    page += "</tbody></table></div><p>This HTML contains task IDs, outcomes and timing/usage metadata. Generated text and tool calls are never executed. Optional failure diagnostics may be present in the local JSON report.</p></main></body></html>"
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page, encoding="utf-8")
