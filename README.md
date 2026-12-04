@@ -129,3 +129,25 @@ python3 -m primerbench --config config.local.json --requests 5 \
 
 The adapter reads an allowlist of NInfer scalar metrics and reports generation/decode token deltas, prompt cache ratio, speculative draft acceptance ratio, fallback steps, readiness and configured lanes. Counter comparisons require matching server start timestamps and nondecreasing counters; restarted or reset counters are not used to calculate ratios. Missing endpoints, missing metrics and zero denominators remain unavailable. Optional scrapes do not fail otherwise successful inference cases. Snapshots are taken outside the timed benchmark but can include concurrent work from other clients; these metrics cannot establish exclusive attribution to PrimerBench. No raw metric labels or endpoint addresses are saved by the adapter. SGLang is not yet supported by this adapter. Physical GPU telemetry remains a separate optional collector. Keep the explicit concurrency cap conservative even if the server advertises more lanes.
 
+
+
+## Version 0.3 development — deterministic model evaluation
+
+The built-in `core-v1` suite contains 15 tasks: five arithmetic, five strict JSON, and five instruction-following tasks. The evaluator uses the existing streaming client, with bounded opt-in visible-text capture solely for grading. It does not execute generated code or tools and does not store generated text or reasoning content. JSON grading requires valid JSON, exact keys and values, matching types, and rejects duplicate keys; textual tasks ignore outer whitespace only. A response must reach a natural stop to receive a pass.
+
+```bash
+python3 -m primerbench.evaluate --config config.local.json --limit 1 \
+  --max-tokens 2048 --output results/eval-smoke.json
+python3 -m primerbench.evaluate --config config.local.json --max-tokens 2048 \
+  --output results/evaluation.json --html results/evaluation.html
+```
+
+The evaluation runs endpoints and tasks sequentially, with model/health preflight and an error circuit breaker. The per-endpoint `max_tokens` setting overrides the CLI budget. Use equal budgets where appropriate, and record reasoning mode and backend/model revisions for fair comparisons. Checkpoint JSON includes pass counts, task outcomes, finish reasons, latency, completion and reasoning token counts when reported. Skipped tasks count against the planned-task pass rate; report attempted counts alongside scores. Wrong answers are valid experimental results, not CLI errors; request failures or skipped tasks return a nonzero exit status.
+
+Regenerate an offline leaderboard from an existing evaluation:
+
+```bash
+python3 -m primerbench.eval_report results/evaluation.json --output results/evaluation.html
+```
+
+The initial suite is a small functional smoke suite, not a comprehensive measure of intelligence or a standardized benchmark. Scores include strict formatting, reasoning budget and endpoint availability effects. Do not rank unlike suites or incomplete runs as equivalent. No generated code execution, tool-calling evaluation, SQL execution, external judge or long-context suite has been added yet. Review local reports before publishing.
