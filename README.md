@@ -179,7 +179,7 @@ Initial core-v1 experiment (three local endpoints, 15 tasks each, 2048-token bud
 | RTX 5090 Qwen | 3/5 | 5/5 | 5/5 | 13/15 | 0.203 s |
 | GB10 Inkling | 5/5 | 5/5 | 5/5 | 15/15 | 1.280 s |
 
-All 45 tasks were attempted; 41 passed. Ornith had two format errors, Qwen two incorrect math answers. Source: user-generated core-v1 HTML report from December 3, 2026. The raw failed outputs were not retained. These are small-sample task-specific results, not general rankings. No core-v2 scores are available yet. Python execution, SQL execution, retrieval and multi-step agent evaluations are still future work.
+All 45 tasks were attempted; 41 passed. Ornith had two format errors, Qwen two incorrect math answers. Source: user-generated core-v1 HTML report from December 3, 2026. The raw failed outputs were not retained. These are small-sample task-specific results, not general rankings. See the later suite and experiment-history sections for subsequent features. Multi-step agent evaluation remains future work.
 
 
 ### SGLang engine observability (GB10)
@@ -195,7 +195,7 @@ python3 -m primerbench --config config.gb10.local.json \
   --output results/gb10-metrics-smoke.json --html results/gb10-metrics-smoke.html
 ```
 
-Use matching workloads for performance comparison; older benchmark files cannot retroactively acquire engine metrics. Physical GPU sensors remain separate. Parser tests use synthetic Prometheus fixtures; the exact deployed SGLang version and live GB10 metric labels still need validation.
+Use matching workloads for performance comparison; older benchmark files cannot retroactively acquire engine metrics. Physical GPU sensors remain separate. Parser tests use synthetic Prometheus fixtures; deployed metric labels and lifecycle identity must be verified for each backend configuration.
 
 
 ### Strict compliance versus normalized correctness
@@ -236,3 +236,45 @@ python3 -m primerbench.evaluate --config config.evaluation.local.json \
 ### Historical experiment comparison
 
 `python3 -m primerbench.compare BASELINE.json CANDIDATE.json --output results/comparison.json --html results/comparison.html` compares saved benchmark or evaluation JSON reports. Evaluation suites and ordered task IDs must match; performance prompts and principal workload settings must match. Cases are matched by endpoint (and concurrency for performance). Changed model/thinking settings and parallel mode are flagged, different token budgets or incomplete/failed cases are excluded, and normalized scores are compared only when both reports have the same normalization version. Deltas describe observations, not statistical significance. Missing or unmatched measurements remain unknown. No raw model outputs, private URLs or credentials are included in comparison reports.
+
+
+### Core-v4 evaluation suite
+
+The new suite preserves all 100 core-v3 tasks and adds 20 restricted Python-expression problems (three input/output examples per problem), 20 multiple-choice infrastructure diagnostic scenarios, and 20 synthetic inventory retrieval problems with 96 records each. The expression evaluator walks a bounded AST, permits only specified primitive operations and functions, and does not use eval, exec, imports, or attribute access. This is intentionally not a general-purpose Python sandbox or a full programming benchmark. Infrastructure tasks test selection of a diagnostic step, not autonomous remediation. Context tasks test exact retrieval at varied positions in a fixed-length synthetic document, not maximum supported context length or RAG performance.
+
+```bash
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite core-v4 --category python infra context \
+  --capture-failures --output results/advanced-v1.json \
+  --html results/advanced-v1.html --database results/primerbench.sqlite3
+```
+
+### Persistent experiment history and local web application
+
+Import trusted local benchmark/evaluation JSON or archive a new run with `--database results/primerbench.sqlite3` on either benchmark or evaluation CLI. Storage deduplicates identical sanitized metadata by SHA-256 and omits failure_output, visible_text, raw samples and endpoint URLs. It is intended for PrimerBench-generated trusted JSON, not arbitrary untrusted uploads. Original JSON and HTML reports remain unchanged; the database is a separate summary archive.
+
+```bash
+python3 -m primerbench.history import results/dual-scoring.json results/sql-v1.json
+python3 -m primerbench.history list
+python3 -m primerbench.web
+# Open http://127.0.0.1:8765
+```
+
+The loopback-only web server provides read-only history, category/benchmark summaries, compatible-run comparisons and routing recommendations. No public binding, remote authentication, job submission, or deployment automation is included. The standard-library HTTP server is a local development service, not a production HTTP server.
+
+### Evidence-based model selection
+
+Choose one completed evaluation run, category, strict/normalized mode, minimum observed pass rate and minimum task count. The recommender selects the lowest median category-specific latency among eligible configurations with comparable token budgets; if evidence is insufficient it abstains. Results are descriptive and synthetic, not an SLA or guarantee. The caller supplies the category; automatic classification and live fallback routing remain future work.
+
+```bash
+python3 -m primerbench.routing --run RUN_ID --category sql --mode strict
+# Explicit dispatch is optional; model, thinking setting and budget must match:
+python3 -m primerbench.routing --run RUN_ID --category sql --mode strict \
+  --config config.evaluation.local.json --prompt "Write a SQLite SELECT for counting rows in queries."
+```
+
+Dispatch only sends the prompt and returns visible text; generated SQL is not executed by the router. Native tool requests are recommendation-only in this CLI. The web interface does not dispatch requests.
+
+### Release hardening and evaluation methodology
+
+Before a stable release, freeze the task definitions, separate reusable datasets and scorers from CLI orchestration, consolidate request/result schemas and formatting helpers, add type checking and linting, and improve report migrations, benchmark metadata, failure recovery, and end-to-end tests. Preserve old suite IDs and score semantics. Add held-out tasks, repeated trials, token-length and context-length controls, workload/engine/model revision fingerprints, and comparisons against established evaluation and performance frameworks (e.g., Inspect AI, lm-evaluation-harness and GenAI-Perf). Current small synthetic suites are diagnostic probes, not an independently validated leaderboard.
