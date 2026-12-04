@@ -132,4 +132,6 @@ class HistoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api_response(db,"/api/runs/../../etc/passwd")
             self.assertEqual(api_response(db,"/api/unknown")[0],404)
+            with self.assertRaisesRegex(ValueError,"two different experiment runs"):
+                api_response(db,"/api/compare?baseline="+"a"*64+"&candidate="+"a"*64)
             self.assertIn("textContent",PAGE)
