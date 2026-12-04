@@ -40,7 +40,7 @@ class EngineMetricsTests(unittest.TestCase):
         m = compare(snap(generation_tokens_total=100), snap(generation_tokens_total=140))
         page = engine_html([{"cases": [{"endpoint": "<unsafe>", "concurrency": 1, "engine_metrics": m}]}])
         self.assertIn("&lt;unsafe&gt;", page)
-        self.assertIn("40.0", page)
+        self.assertIn("<td>40</td>", page)
 
     def test_case_warmup_excluded(self):
         calls = []
