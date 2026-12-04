@@ -1,7 +1,28 @@
 {
   "endpoints": [
-    {"name": "gpu0", "base_url": "http://127.0.0.1:30003/v1", "model": "REPLACE_WITH_MODEL_ID", "include_usage": true},
-    {"name": "gpu1", "base_url": "http://127.0.0.1:30005/v1", "model": "REPLACE_WITH_MODEL_ID", "include_usage": true},
-    {"name": "gb10", "base_url": "http://127.0.0.1:8000/v1", "model": "REPLACE_WITH_MODEL_ID", "include_usage": true}
+    {
+      "name": "gpu0",
+      "base_url": "http://127.0.0.1:30003/v1",
+      "model": "auto",
+      "include_usage": true,
+      "max_concurrency": 1,
+      "max_tokens": 1024
+    },
+    {
+      "name": "gpu1",
+      "base_url": "http://127.0.0.1:30005/v1",
+      "model": "auto",
+      "include_usage": true,
+      "max_concurrency": 1,
+      "max_tokens": 1024
+    },
+    {
+      "name": "gb10",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "model": "auto",
+      "include_usage": true,
+      "max_concurrency": 1,
+      "max_tokens": 1024
+    }
   ]
 }

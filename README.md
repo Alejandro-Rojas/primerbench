@@ -2,7 +2,7 @@
 
 **Repeatable streaming LLM inference benchmarks for heterogeneous AI infrastructure.**
 
-PrimerBench is a Primerlinx Lab project for comparing OpenAI-compatible model servers under controlled workloads. The initial target is local GPU inference, including NInfer and vLLM. Python 3.10+; no runtime dependencies.
+PrimerBench is a Primerlinx Lab project for comparing OpenAI-compatible model servers under controlled workloads. The initial target is local GPU inference, including NInfer, SGLang and vLLM-compatible APIs. Python 3.10+; no runtime dependencies.
 
 ## Quick start
 
@@ -19,14 +19,14 @@ If authentication is required, add `"api_key_env": "PRIMERBENCH_API_KEY"` to the
 
 ```bash
 python3 -m primerbench --config config.local.json --requests 2 \
-  --concurrency 1 --warmup 0 --max-tokens 64 --output results/smoke.json
+  --concurrency 1 --warmup 0 --max-tokens 1024 --output results/smoke.json
 ```
 
 ### Repeatable benchmark
 
 ```bash
 python3 -m primerbench --config config.local.json --requests 20 \
-  --concurrency 1 2 4 --warmup 2 --max-tokens 128 \
+  --concurrency 1 --warmup 2 --max-tokens 1024 \
   --output results/baseline.json
 ```
 
@@ -67,11 +67,65 @@ Raw results remain local by default. Reports omit endpoint URLs, API keys, raw p
 
 - [x] Streaming HTTP/SSE client and visible-output timing
 - [x] Concurrent request scheduling and JSON reports
-- [x] Mock-server unit/integration tests (8 passing locally)
-- [x] GitHub Actions test workflow included (not yet run on GitHub)
-- [ ] Validate against actual NInfer/vLLM deployments
-- [ ] GPU utilization, memory and power telemetry
+- [x] 25 automated tests passed locally on the lab controller (v0.2)
+- [x] GitHub Actions test workflow included (remote status not yet verified)
+- [x] Initial NInfer and SGLang deployment experiments (see study)
+- [ ] Matched-model hardware comparisons
+- [x] Optional NVIDIA SMI telemetry collector (live sensor validation pending)
+- [x] Native NInfer HTTP engine metrics (validated on both RTX 5090 endpoints)
+- [ ] Native SGLang engine metrics
 - [ ] Tool-call correctness and structured-output evaluation
-- [ ] Repeated workload suites, reports and visualization
+- [x] Offline interactive HTML comparisons
+- [ ] Representative workload suites and repeat trials
 
-No hardware benchmark results are included yet. The mock tests validate the runner, not inference performance.
+See [the initial measured inference study](docs/experiments/initial-inference-study.md). The mock tests validate the runner, not inference performance.
+
+## Version 0.2 development: safe benchmarking and reports
+
+- Set model to `auto` to discover a single advertised model; explicit IDs are validated before any load. A root health endpoint returning 404/405/501 is treated as unsupported, not unhealthy. Other HTTP failures block the endpoint.
+- Each endpoint defaults to maximum concurrency 1. Set `max_concurrency` explicitly only after confirming capacity. A failed preflight or warmup skips further load; a fatal measured error stops new batches and higher concurrency cases. In-flight requests are not cancelled.
+- Optional per-endpoint `max_tokens` overrides the CLI budget; optional `enable_thinking` passes chat template kwargs only for servers that support them. A smoke request precedes measured cases.
+- Schema 2 retains visible-output success and separately records completed streams, natural stops, truncation, first reasoning chunk, first generated chunk and reported reasoning token counts. Non-reasoning counts are derived only when both counts are available; they are not necessarily visible tokens. A natural stop is not a correctness score.
+- JSON checkpoints are saved after each case. A nonzero exit code indicates failed, skipped or non-natural-stop measured requests. Reports omit raw server errors, URLs, prompts and output text.
+
+Generate HTML from old or new local reports:
+
+```bash
+python3 -m primerbench.report results/gb10-baseline.json results/5090-long-output.json --output results/comparison.html
+```
+
+Alternatively use `--html results/report.html` during a benchmark. Do not publish raw reports without review. Task correctness scoring remains future work.
+
+### Interactive report and GPU telemetry
+
+The offline dashboard filters cases by workload, endpoint and concurrency. It renders reported throughput, visible-answer TTFT, and median latency as comparable bars. Schema 1 reports recover finish counts when sample records support them; reasoning timestamps cannot be reconstructed. Timestamps are displayed in the browser's local timezone (UTC retained on hover). The workload filter groups known prompts or prompt hashes with generation budgets.
+
+Run the optional collector **on an NVIDIA GPU host**, not on the Mac benchmark controller. It uses `nvidia-smi` and the Python standard library, and does not start a network service or modify the GPU configuration.
+
+```bash
+python3 -m primerbench.telemetry --host-label gpu-server --duration 180 \
+  --interval 1 --output results/gpu-server-telemetry.json
+````
+
+Start the collector shortly before a benchmark and copy the JSON to the controller afterward. Ctrl-C finalizes a partial capture. Use a non-sensitive host alias. If an integrated GPU reports unsupported sensors (for example shared-memory readings), the corresponding values remain null. Samples are whole-device readings and may include other workloads. The collector checkpoints after each poll; a poll timeout or missing NVIDIA SMI is reported explicitly.
+
+```bash
+python3 -m primerbench.report results/gb10-baseline.json results/5090-long-output.json \
+  --telemetry results/gpu-server-telemetry.json --output results/comparison.html
+````
+
+Telemetry is summarized per host/GPU over its collection window, not automatically attributed to individual requests. Use separate capture windows and record idle baselines, host clock synchronization, GPU/driver versions and concurrent workloads before drawing performance or efficiency conclusions. Live hardware validation is still required. The HTML report is local and self-contained; review model and host aliases before sharing.
+
+
+### Native NInfer engine metrics (optional)
+
+Enable `--engine-metrics` to capture HTTP `/metrics` snapshots immediately before and after each measured case, excluding smoke and warmup requests from the measured window. No SSH, GPU exporter, or Prometheus installation is needed for this adapter.
+
+```bash
+python3 -m primerbench --config config.local.json --requests 5 \
+  --concurrency 1 --max-tokens 1024 --engine-metrics \
+  --output results/engine-metrics.json --html results/engine-metrics.html
+```
+
+The adapter reads an allowlist of NInfer scalar metrics and reports generation/decode token deltas, prompt cache ratio, speculative draft acceptance ratio, fallback steps, readiness and configured lanes. Counter comparisons require matching server start timestamps and nondecreasing counters; restarted or reset counters are not used to calculate ratios. Missing endpoints, missing metrics and zero denominators remain unavailable. Optional scrapes do not fail otherwise successful inference cases. Snapshots are taken outside the timed benchmark but can include concurrent work from other clients; these metrics cannot establish exclusive attribution to PrimerBench. No raw metric labels or endpoint addresses are saved by the adapter. SGLang is not yet supported by this adapter. Physical GPU telemetry remains a separate optional collector. Keep the explicit concurrency cap conservative even if the server advertises more lanes.
+
