@@ -282,3 +282,51 @@ Before a stable release, freeze the task definitions, separate reusable datasets
 ### Normalization policy update (v4)
 
 For selected Python or infrastructure tasks, new reports record `markdown-wrapper-v4`. Python accepts one enclosing single-backtick inline code span as well as the previous fenced code block; the recovered expression still goes through the same bounded AST interpreter and all input/output cases. Infrastructure accepts a standalone explicit A/B/C choice in the first paragraph (including bold formatting), or a letter followed by the exact matching supplied option text. Later explanation paragraphs are not evaluated. The extractor never searches explanations for the expected answer. Strict scores are unchanged; historical reports retain their original policy, and normalized scores across different policies are not directly comparable. Other task categories retain their previous scoring rules.
+
+
+## Release candidate: v0.4.0rc1
+
+The transport, configuration, benchmark statistics, dataset registry, scorer and report contract now have separate modules while retaining the existing CLI and compatibility imports. See [architecture and release gates](docs/architecture.md). Core-v1 through core-v4 task definitions and prior scoring rules remain unchanged.
+
+### Reproducible independent evaluation: GSM8K
+
+The `gsm8k-number-v1` suite uses the original [OpenAI GSM8K test JSONL](https://github.com/openai/grade-school-math/tree/master/grade_school_math/data) (1,319 questions). It validates the published source SHA-256 before reading it. It sends questions only, asks for the final number, and compares numeric values with exact Decimal equality; a single bold numeric answer is accepted only in normalized scoring. This is PrimerBench's zero-shot numeric-output protocol, not an official lm-evaluation-harness score or a private held-out set. Public test questions may have appeared in model training. Do not tune the grader on the test answers.
+
+```bash
+mkdir -p results/datasets
+curl -fL https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl \
+  -o results/datasets/gsm8k-test.jsonl
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite gsm8k-number-v1 --dataset results/datasets/gsm8k-test.jsonl \
+  --limit 20 --max-tokens 2048 \
+  --output results/gsm8k-smoke.json --html results/gsm8k-smoke.html \
+  --database results/primerbench.sqlite3
+```
+
+The first 20 questions are a deterministic smoke subset, not a representative full-test score. Omit `--limit` for the full split. Endpoint-specific max_tokens settings still override the CLI. New reports record canonical task fingerprints, source dataset hash (when applicable), tool/runtime provenance, optional operator-supplied `model_revision` and `engine_revision` strings, and benchmark experiment wall time. Older reports lack some fields; comparison reports warn where task fingerprints are unavailable.
+
+### Developer validation
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+python -m compileall -q primerbench tests
+ruff check primerbench tests
+mypy primerbench/contracts.py
+python -m unittest discover -s tests -v
+```
+
+Ruff initially checks syntax and serious correctness errors; mypy is scoped to shared report contracts. Comprehensive style and type coverage is a follow-up rather than a claim of full repository compliance.
+
+### Container CLI
+
+```bash
+docker build -t primerbench:0.4.0rc1 .
+docker run --rm primerbench:0.4.0rc1 --help
+docker run --rm --entrypoint python primerbench:0.4.0rc1 -m primerbench.evaluate --help
+```
+
+For actual inference runs, mount a trusted local config read-only and a writable results directory, ensure the container can reach the configured endpoint addresses, and pass API keys through environment variables. The image runs as UID/GID 10001; ensure mounted output directory permissions allow that identity to write. Networking from Docker Desktop differs from native Linux, so verify endpoint connectivity first. The container is for CLI use; continue running the unauthenticated local dashboard directly on the host. Do not expose it on a public interface.
+
+Release candidate only: merge and tag a stable release after the test, live smoke, security and image-build gates in the architecture document pass.
