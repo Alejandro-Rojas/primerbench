@@ -1,6 +1,6 @@
 """Recommend a tested endpoint/configuration from one evaluation run.
 
-No automatic classification, external requests, or model dispatch.
+No automatic classification. Dispatch is explicit and uses local config only.
 """
 import argparse
 import json
@@ -14,6 +14,7 @@ def recommend(report,category,mode="strict",minimum_accuracy=1.0,minimum_tasks=2
         raise ValueError("Select an evaluation run")
     if mode not in ("strict","normalized") or not 0<=minimum_accuracy<=1 or minimum_tasks<1:
         raise ValueError("Invalid routing criteria")
+    expected_ids=[t for t in report["task_ids"] if t.startswith(category+"-")]
     candidates=[]
     excluded=[]
     for result in report["results"]:
@@ -22,6 +23,7 @@ def recommend(report,category,mode="strict",minimum_accuracy=1.0,minimum_tasks=2
         summary=result["summary"].get("by_category",{}).get(category,{})
         field="outcome" if mode=="strict" else "normalized_outcome"
         if (not result.get("complete") or len(rows)<minimum_tasks or
+            [t["task_id"] for t in rows]!=expected_ids or
             summary.get("planned")!=len(rows) or summary.get("attempted")!=len(rows) or
             any(t.get("outcome") in ("skipped","request_error") or field not in t for t in rows)):
             excluded.append({"endpoint":name,"reason":"insufficient_complete_evidence"})
@@ -57,7 +59,16 @@ def main(argv=None):
     p.add_argument("--mode",choices=["strict","normalized"],default="strict")
     p.add_argument("--min-accuracy",type=float,default=1.0)
     p.add_argument("--min-tasks",type=int,default=20)
+    p.add_argument("--config",help="Optional local endpoint config for explicit dispatch")
+    p.add_argument("--prompt",help="Optional prompt to send to the selected tested endpoint")
+    p.add_argument("--timeout",type=float,default=120)
     args=p.parse_args(argv)
+    if (args.config is None)!=(args.prompt is None):
+        p.error("--config and --prompt must be provided together for dispatch")
+    if not math.isfinite(args.timeout) or args.timeout<=0:
+        p.error("Invalid timeout")
+    if args.prompt is not None and args.category=="tool":
+        p.error("Tool dispatch requires explicit tool schemas; recommendation only")
     r=get_run(args.db,args.run)
     if r is None:
         p.error("Unknown run ID")
@@ -65,6 +76,24 @@ def main(argv=None):
         result=recommend(r,args.category,args.mode,args.min_accuracy,args.min_tasks)
     except ValueError as exc:
         p.error(str(exc))
+    if args.prompt is not None and result["selected"] is not None:
+        from .cli import load_config, preflight, benchmark_request
+        chosen=result["selected"]
+        try:
+            ep=next((e for e in load_config(args.config) if e["name"]==chosen["endpoint"]),None)
+            if ep is None or ep["model"] not in (chosen["model"],"auto") or ep.get("enable_thinking")!=chosen["enable_thinking"]:
+                raise ValueError("Local endpoint does not match evaluated model/thinking configuration")
+            if ep.get("max_tokens",chosen["max_tokens"])!=chosen["max_tokens"]:
+                raise ValueError("Local token budget differs from evaluation")
+            reason=preflight(ep,args.timeout)
+            if reason or ep["model"]!=chosen["model"]:
+                raise ValueError("Selected endpoint failed preflight or resolved to a different model")
+            response=benchmark_request(ep,args.prompt,chosen["max_tokens"],args.timeout,capture_text=True)
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            p.error(str(exc))
+        result["dispatch"]={k:response.get(k) for k in ("ok","error","natural_stop","truncated","visible_text","latency_s")}
+        print(json.dumps(result,indent=2,allow_nan=False))
+        return int(not response.get("ok") or not response.get("natural_stop"))
     print(json.dumps(result,indent=2,allow_nan=False))
     return int(result["selected"] is None)
 
