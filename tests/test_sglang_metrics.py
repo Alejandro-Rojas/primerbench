@@ -41,6 +41,23 @@ class SGLangMetricsTests(unittest.TestCase):
         self.assertNotIn("generation_tokens_total", series)
         self.assertEqual(ambiguous, ["generation_tokens_total"])
 
+
+    def test_streaming_counters_exclude_nonstreaming(self):
+        def sample(p, g):
+            return '\n'.join([
+                'sglang:prompt_tokens_total{engine_type="unified",is_streaming="false",model_name="inkling-2-mini"} 10069',
+                f'sglang:prompt_tokens_total{{engine_type="unified",is_streaming="true",model_name="inkling-2-mini"}} {p}',
+                'sglang:generation_tokens_total{engine_type="unified",is_streaming="false",model_name="inkling-2-mini"} 2699',
+                f'sglang:generation_tokens_total{{engine_type="unified",is_streaming="true",model_name="inkling-2-mini"}} {g}',
+                'sglang:cached_tokens_total{cache_source="device",engine_type="unified",model_name="inkling-2-mini"} 8832'
+            ])
+        before = snap(sample(3264, 32301))
+        after = snap(sample(3284, 34349))
+        self.assertEqual(before["ambiguous"], [])
+        self.assertEqual(before["values"]["generation_tokens_total"], 32301)
+        self.assertEqual(compare(before, after)["deltas"],
+                         {"prompt_tokens_total": 20, "generation_tokens_total": 2048, "cached_tokens_total": 0})
+
     def test_monotonic_without_epoch(self):
         r = compare(snap(fixture()), snap(fixture(120, 240, .8)))
         self.assertEqual(r["status"], "monotonic_epoch_unverified")
