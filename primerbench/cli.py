@@ -206,9 +206,14 @@ def preflight(endpoint, timeout):
     return None
 
 
-def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup, engine_metrics=False):
+def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup, engine_metrics=False, *, progress=None):
     stop_reason = None
-    for _ in range(warmup):
+    def notify(message):
+        if progress is not None:
+            progress(message)
+    label = f"{endpoint['name']} c={concurrency}"
+    for i in range(warmup):
+        notify(f"{label}: warmup {i+1}/{warmup}")
         sample = benchmark_request(endpoint, prompt, max_tokens, timeout)
         if not sample['ok']:
             stop_reason = 'warmup_' + sample['error']
@@ -216,6 +221,7 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
     before = None
     if engine_metrics and not stop_reason:
         from .engine_metrics import snapshot, compare
+        notify(f"{label}: collecting before metrics")
         before = snapshot(endpoint)
     start = time.perf_counter()
     samples = []
@@ -225,9 +231,26 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
         with cf.ThreadPoolExecutor(max_workers=concurrency) as pool:
             # Bounded batches: at most one batch already in flight after a failure.
             for offset in range(0, requests, concurrency):
+                size = min(concurrency, requests-offset)
+                notify(f"{label}: starting requests {offset+1}–{offset+size}/{requests}")
                 futures = [pool.submit(benchmark_request, endpoint, prompt, max_tokens, timeout)
-                           for _ in range(min(concurrency, requests-offset))]
-                batch = [f.result() for f in futures]
+                           for _ in range(size)]
+                positions = {f: i for i, f in enumerate(futures)}
+                batch = [None] * size
+                completed = offset
+                for future in cf.as_completed(futures):
+                    sample = future.result()
+                    batch[positions[future]] = sample
+                    completed += 1
+                    elapsed_now = time.perf_counter() - start
+                    eta = elapsed_now * (requests-completed) / completed
+                    status = ("truncated" if sample.get("truncated") else "ok") if sample["ok"] else sample.get("error") or "failed"
+                    latency = sample.get("latency_s")
+                    latency_text = f"{latency:.2f}s" if latency is not None else "—"
+                    rate = sample.get("output_tokens_per_request_second")
+                    rate_text = f"{rate:.1f} tok/s" if rate is not None else "— tok/s"
+                    notify(f"{label}: {completed}/{requests} done | {status} | "
+                           f"{latency_text} | {rate_text} | elapsed {elapsed_now:.1f}s | rough ETA {eta:.1f}s")
                 samples.extend(batch)
                 errors = [x['error'] for x in batch if x['error'] in fatal]
                 if errors:
@@ -239,6 +262,7 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
             'max_tokens': max_tokens, 'enable_thinking': endpoint.get('enable_thinking'),
             'stop_reason': stop_reason, 'summary': summary(samples, elapsed), 'samples': samples}
     if before is not None:
+        notify(f"{label}: collecting after metrics")
         case['engine_metrics'] = compare(before, snapshot(endpoint))
     return case
 
@@ -280,7 +304,8 @@ def main(argv=None):
     parser.add_argument('--prompt', default='Explain the difference between a process and a thread in 100 words.')
     parser.add_argument('--output', default='results/report.json')
     parser.add_argument('--html', help='Optional local HTML summary')
-    parser.add_argument('--engine-metrics', action='store_true', help='Capture optional NInfer HTTP counter deltas per measured case')
+    parser.add_argument('--engine-metrics', action='store_true', help='Capture optional native engine metrics per measured case')
+    parser.add_argument('--quiet-progress', action='store_true', help='Suppress live progress messages (keep case summaries)')
     args = parser.parse_args(argv)
     if not 1 <= args.requests <= 10000 or not all(1 <= c <= min(args.requests, 128) for c in args.concurrency) or not 0 <= args.warmup <= 100 or not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Invalid requests, concurrency, warmup, max-tokens or timeout')
@@ -303,11 +328,16 @@ def main(argv=None):
         tmp = output.with_suffix(output.suffix + '.tmp')
         tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
         tmp.replace(output)
-    for ep in endpoints:
+    def progress(message):
+        if not args.quiet_progress:
+            print(message, file=sys.stderr, flush=True)
+    for index, ep in enumerate(endpoints, 1):
+        progress(f"Endpoint {index}/{len(endpoints)}: {ep['name']} — health/model preflight")
         cap = ep.get('max_concurrency', 1)
         budget = ep.get('max_tokens', args.max_tokens)
         reason = preflight(ep, args.timeout)
         if reason is None:
+            progress(f"{ep['name']}: smoke request")
             smoke = benchmark_request(ep, args.prompt, budget, args.timeout)
             reason = smoke['error']
         report['preflight'].append({'endpoint': ep['name'], 'model': ep['model'],
@@ -321,7 +351,8 @@ def main(argv=None):
                 print(f"{ep['name']} c={concurrency}: skipped ({why})", flush=True)
                 save()
                 continue
-            case = run_case(ep, args.prompt, args.requests, concurrency, budget, args.timeout, args.warmup, args.engine_metrics)
+            case = run_case(ep, args.prompt, args.requests, concurrency, budget, args.timeout, args.warmup, args.engine_metrics,
+                            progress=None if args.quiet_progress else progress)
             report['cases'].append(case)
             s = case['summary']
             print(f"{ep['name']} c={concurrency}: {s['successes']}/{s['attempts']} visible; "
