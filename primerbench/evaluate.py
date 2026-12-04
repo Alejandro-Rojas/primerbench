@@ -12,6 +12,7 @@ from .cli import benchmark_request, load_config, preflight
 from .eval_tasks import TASKS
 from .eval_expanded import EXPANDED_TASKS
 from .eval_tools import tool_request
+from .eval_sql import SQL_TASKS, grade_sql
 
 
 def unique_object(pairs):
@@ -84,6 +85,8 @@ def grade(task, response):
             return "pass" if same_json(value, expected) else "incorrect"
         except RecursionError:
             return "format_error"
+    if task["category"] == "sql":
+        return grade_sql(task, text)
     if task["category"] == "instruction":
         return "pass" if text == expected else "incorrect"
     raise ValueError("Unknown task category")
@@ -97,6 +100,9 @@ def normalized_grade(task, response, strict_outcome=None):
     text = response.get("visible_text", "").strip()
     if task["category"] == "math":
         match = re.fullmatch(r"\*\*(-?(?:0|[1-9][0-9]*))\*\*", text, flags=re.ASCII)
+    elif task["category"] == "sql":
+        match = re.fullmatch(r"\x60{3}(?:sql)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
+                             flags=re.DOTALL | re.IGNORECASE)
     elif task["category"] == "json":
         match = re.fullmatch(r"\x60{3}(?:json)?[ \t]*\r?\n(.+?)\r?\n\x60{3}", text,
                              flags=re.DOTALL | re.IGNORECASE)
@@ -175,8 +181,8 @@ def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capt
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--suite", choices=["core-v1", "core-v2"], default="core-v1")
-    parser.add_argument("--category", choices=["math", "json", "instruction", "tool"], nargs="+")
+    parser.add_argument("--suite", choices=["core-v1", "core-v2", "core-v3"], default="core-v1")
+    parser.add_argument("--category", choices=["math", "json", "instruction", "tool", "sql"], nargs="+")
     parser.add_argument("--capture-failures", action="store_true", help="Opt in to local bounded failure output in JSON; review before sharing")
     parser.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
     parser.add_argument("--max-tokens", type=int, default=2048)
@@ -196,13 +202,14 @@ def main(argv=None):
         endpoints = load_config(args.config)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         parser.error(f"Invalid configuration: {exc}")
-    source = TASKS if args.suite == "core-v1" else EXPANDED_TASKS
+    source = {"core-v1": TASKS, "core-v2": EXPANDED_TASKS,
+              "core-v3": EXPANDED_TASKS + SQL_TASKS}[args.suite]
     tasks = [t for t in source if not args.category or t["category"] in args.category]
     if not tasks:
-        parser.error("No tasks selected; tool tests require --suite core-v2")
+        parser.error("No tasks selected; use core-v2 for tools or core-v3 for SQL")
     if args.limit:
         tasks = tasks[:args.limit]
-    report = {"schema_version": 2, "normalization": "markdown-wrapper-v1", "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
+    report = {"schema_version": 2, "normalization": "markdown-wrapper-v2", "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,
               "task_ids": [t["id"] for t in tasks], "results": []}
     output.parent.mkdir(parents=True, exist_ok=True)
