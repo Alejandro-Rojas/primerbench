@@ -4,7 +4,7 @@ import os
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
-from .cli import NoRedirect
+from .client import NoRedirect
 
 
 def tool_request(endpoint, task, max_tokens, timeout):
