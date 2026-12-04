@@ -35,7 +35,7 @@ def build():
                            f"joined by | with no spaces: z-{i}, a-{i}, m-{i}.",
             f"a-{i}|m-{i}|z-{i}")
         add("instruction", f"Return exactly two lines. First line: TASK-{i}. "
-                           "Second line: DONE. No punctuation or labels.", f"TASK-{i}\nDONE")
+                           "Second line: DONE. No extra punctuation or labels.", f"TASK-{i}\nDONE")
     # Synthetic read-only tools. Schemas are sent to the server; nothing is executed.
     tools = [
         {"type":"function","function":{"name":"get_health","description":"Read current health of a named service.",
