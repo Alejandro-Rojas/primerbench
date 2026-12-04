@@ -1,5 +1,6 @@
 """Benchmark OpenAI-compatible streaming chat endpoints using Python stdlib."""
 import argparse
+from collections import Counter
 import concurrent.futures as cf
 import json
 import math
@@ -40,6 +41,8 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
                'stream': True, 'max_tokens': max_tokens, 'temperature': 0}
     if endpoint.get('include_usage', True):
         payload['stream_options'] = {'include_usage': True}
+    if 'enable_thinking' in endpoint:
+        payload['chat_template_kwargs'] = {'enable_thinking': endpoint['enable_thinking']}
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     if endpoint.get('api_key_env'):
         key = os.environ.get(endpoint['api_key_env'])
@@ -50,6 +53,9 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
                   data=json.dumps(payload).encode(), headers=headers, method='POST')
     start = time.perf_counter()
     first = None
+    first_reasoning = None
+    reasoning_tokens = None
+    stream_completed = False
     tokens = None
     prompt_tokens = None
     finish = None
@@ -70,14 +76,21 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
                     tokens = usage['completion_tokens']
                 if isinstance(usage.get('prompt_tokens'), int):
                     prompt_tokens = usage['prompt_tokens']
+                details = usage.get('completion_tokens_details') or {}
+                count = details.get('reasoning_tokens', usage.get('reasoning_tokens'))
+                if type(count) is int and count >= 0:
+                    reasoning_tokens = count
                 for choice in chunk.get('choices', []):
                     delta = choice.get('delta') or {}
+                    if (delta.get('reasoning_content') or delta.get('reasoning')) and first_reasoning is None:
+                        first_reasoning = time.perf_counter()
                     if delta.get('content') and first is None:
                         first = time.perf_counter()
                     if choice.get('finish_reason') is not None:
                         finish = choice['finish_reason']
         if not error and not (done or finish is not None):
             error = 'incomplete_stream'
+        stream_completed = error is None
         if not error and finish == 'content_filter':
             error = 'content_filtered'
         if not error and first is None:
@@ -91,7 +104,17 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout):
         error = 'invalid_stream'
     end = time.perf_counter()
     duration = end - start
+    if reasoning_tokens is not None and (tokens is None or reasoning_tokens > tokens):
+        reasoning_tokens = None
+    generated = [t for t in (first, first_reasoning) if t is not None]
     return {'ok': error is None, 'error': error, 'latency_s': duration,
+            'stream_completed': stream_completed,
+            'natural_stop': error is None and finish == 'stop',
+            'truncated': stream_completed and finish == 'length',
+            'first_reasoning_s': first_reasoning - start if first_reasoning is not None else None,
+            'first_generated_s': min(generated) - start if generated else None,
+            'reasoning_tokens': reasoning_tokens,
+            'non_reasoning_tokens': tokens - reasoning_tokens if reasoning_tokens is not None else None,
             'ttft_s': first - start if first is not None else None,
             'completion_tokens': tokens, 'prompt_tokens': prompt_tokens,
             'finish_reason': finish,
@@ -105,12 +128,23 @@ def percentile(values, p):
 
 def summary(samples, elapsed):
     ok = [s for s in samples if s['ok']]
-    def stats(name):
-        values = [s[name] for s in ok if s[name] is not None]
+    def stats(name, population=ok):
+        values = [s[name] for s in population if s.get(name) is not None]
         return {'n': len(values), 'median': statistics.median(values) if values else None,
                 'p95': percentile(values, .95)}
     known = [s['completion_tokens'] for s in ok if s['completion_tokens'] is not None]
+    streamed = [s for s in samples if s.get('stream_completed')]
+    natural = sum(bool(s.get('natural_stop')) for s in samples)
     return {'attempts': len(samples), 'successes': len(ok), 'failures': len(samples)-len(ok),
+            'stream_completions': len(streamed), 'natural_stops': natural,
+            'natural_stop_rate': natural/len(samples) if samples else None,
+            'truncated': sum(bool(s.get('truncated')) for s in samples),
+            'error_counts': dict(Counter(s['error'] for s in samples if s.get('error'))),
+            'finish_reason_counts': dict(Counter(s['finish_reason'] or 'unknown' for s in samples)),
+            'first_reasoning_s': stats('first_reasoning_s', streamed),
+            'first_generated_s': stats('first_generated_s', streamed),
+            'reasoning_tokens': stats('reasoning_tokens', streamed),
+            'non_reasoning_tokens': stats('non_reasoning_tokens', streamed),
             'success_rate': len(ok)/len(samples) if samples else None,
             'wall_time_s': elapsed, 'requests_per_second': len(ok)/elapsed if elapsed > 0 else None,
             'latency_s': stats('latency_s'), 'ttft_s': stats('ttft_s'),
@@ -118,16 +152,74 @@ def summary(samples, elapsed):
             'aggregate_output_tokens_per_second': sum(known)/elapsed if ok and len(known)==len(ok) and elapsed > 0 else None}
 
 
+def preflight(endpoint, timeout):
+    """Check advertised model and optional root health; do not save raw responses."""
+    headers = {}
+    if endpoint.get('api_key_env'):
+        headers['Authorization'] = 'Bearer ' + os.environ[endpoint['api_key_env']]
+    base = endpoint['base_url'].rstrip('/')
+    url = urlsplit(base)
+    root = f'{url.scheme}://{url.netloc}'
+    opener = build_opener(NoRedirect())
+    def get(target):
+        return opener.open(Request(target, headers=headers), timeout=min(timeout, 10))
+    try:
+        try:
+            with get(root + '/health') as response:
+                if response.status != 200:
+                    return 'health_unavailable'
+        except HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code not in (404, 405, 501):
+                return f'health_http_{code}'
+        with get(base + '/models') as response:
+            models = [m['id'] for m in json.load(response)['data']]
+        if endpoint['model'] == 'auto':
+            if len(models) != 1 or not isinstance(models[0], str):
+                return 'model_selection_required'
+            endpoint['model'] = models[0]
+        elif endpoint['model'] not in models:
+            return 'model_mismatch'
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        return f'discovery_http_{code}'
+    except (URLError, OSError, TimeoutError):
+        return 'preflight_transport_error'
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return 'invalid_model_discovery'
+    return None
+
+
 def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmup):
+    stop_reason = None
     for _ in range(warmup):
-        benchmark_request(endpoint, prompt, max_tokens, timeout)
+        sample = benchmark_request(endpoint, prompt, max_tokens, timeout)
+        if not sample['ok']:
+            stop_reason = 'warmup_' + sample['error']
+            break
     start = time.perf_counter()
-    with cf.ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = [pool.submit(benchmark_request, endpoint, prompt, max_tokens, timeout) for _ in range(requests)]
-        samples = [f.result() for f in futures]
+    samples = []
+    fatal = {'http_503', 'http_429', 'http_500', 'stream_error', 'transport_error',
+             'incomplete_stream', 'invalid_stream', 'no_visible_output'}
+    if not stop_reason:
+        with cf.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            # Bounded batches: at most one batch already in flight after a failure.
+            for offset in range(0, requests, concurrency):
+                futures = [pool.submit(benchmark_request, endpoint, prompt, max_tokens, timeout)
+                           for _ in range(min(concurrency, requests-offset))]
+                batch = [f.result() for f in futures]
+                samples.extend(batch)
+                errors = [x['error'] for x in batch if x['error'] in fatal]
+                if errors:
+                    stop_reason = errors[0]
+                    break
     elapsed = time.perf_counter() - start
     return {'endpoint': endpoint['name'], 'model': endpoint['model'], 'concurrency': concurrency,
-            'summary': summary(samples, elapsed), 'samples': samples}
+            'planned_requests': requests, 'skipped_requests': requests-len(samples),
+            'max_tokens': max_tokens, 'enable_thinking': endpoint.get('enable_thinking'),
+            'stop_reason': stop_reason, 'summary': summary(samples, elapsed), 'samples': samples}
 
 
 def load_config(path):
@@ -146,6 +238,11 @@ def load_config(path):
         if ep['name'] in names:
             raise ValueError('Endpoint names must be unique')
         names.add(ep['name'])
+        for key, low, high in (('max_concurrency', 1, 128), ('max_tokens', 1, 32768)):
+            if key in ep and (type(ep[key]) is not int or not low <= ep[key] <= high):
+                raise ValueError(f'Invalid endpoint {key}')
+        if 'enable_thinking' in ep and type(ep['enable_thinking']) is not bool:
+            raise ValueError('enable_thinking must be boolean')
         if ep.get('api_key_env') and not os.environ.get(ep['api_key_env']):
             raise ValueError(f"API key environment variable missing for {ep['name']}")
     return endpoints
@@ -155,12 +252,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
     parser.add_argument('--requests', type=int, default=10)
-    parser.add_argument('--concurrency', type=int, nargs='+', default=[1, 2, 4])
+    parser.add_argument('--concurrency', type=int, nargs='+', default=[1])
     parser.add_argument('--warmup', type=int, default=1)
     parser.add_argument('--max-tokens', type=int, default=128)
     parser.add_argument('--timeout', type=float, default=120)
     parser.add_argument('--prompt', default='Explain the difference between a process and a thread in 100 words.')
     parser.add_argument('--output', default='results/report.json')
+    parser.add_argument('--html', help='Optional local HTML summary')
     args = parser.parse_args(argv)
     if not 1 <= args.requests <= 10000 or not all(1 <= c <= min(args.requests, 128) for c in args.concurrency) or not 0 <= args.warmup <= 100 or not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Invalid requests, concurrency, warmup, max-tokens or timeout')
@@ -169,18 +267,53 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         parser.error(f'Invalid configuration: {exc}')
     from hashlib import sha256
-    report = {'schema_version': 1, 'created_at': datetime.now(timezone.utc).isoformat(),
+    report = {'schema_version': 2, 'created_at': datetime.now(timezone.utc).isoformat(),
               'settings': {'requests': args.requests, 'warmup': args.warmup, 'max_tokens': args.max_tokens,
                            'timeout_s': args.timeout, 'temperature': 0,
                            'prompt_sha256': sha256(args.prompt.encode()).hexdigest()}, 'cases': []}
+    report['preflight'] = []
+    report['skipped_cases'] = []
+    output = Path(args.output)
+    if args.html and Path(args.html).resolve() == output.resolve():
+        parser.error('--html and --output must be different files')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    def save():
+        tmp = output.with_suffix(output.suffix + '.tmp')
+        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+        tmp.replace(output)
     for ep in endpoints:
-        for concurrency in args.concurrency:
-            case = run_case(ep, args.prompt, args.requests, concurrency, args.max_tokens, args.timeout, args.warmup)
+        cap = ep.get('max_concurrency', 1)
+        budget = ep.get('max_tokens', args.max_tokens)
+        reason = preflight(ep, args.timeout)
+        if reason is None:
+            smoke = benchmark_request(ep, args.prompt, budget, args.timeout)
+            reason = smoke['error']
+        report['preflight'].append({'endpoint': ep['name'], 'model': ep['model'],
+                                    'error': reason, 'max_concurrency': cap, 'max_tokens': budget})
+        save()
+        for concurrency in sorted(set(args.concurrency)):
+            if reason or concurrency > cap:
+                why = reason or 'concurrency_cap'
+                report['skipped_cases'].append({'endpoint': ep['name'], 'concurrency': concurrency,
+                                                'reason': why, 'planned_requests': args.requests})
+                print(f"{ep['name']} c={concurrency}: skipped ({why})", flush=True)
+                save()
+                continue
+            case = run_case(ep, args.prompt, args.requests, concurrency, budget, args.timeout, args.warmup)
             report['cases'].append(case)
             s = case['summary']
-            print(f"{ep['name']} c={concurrency}: {s['successes']}/{s['attempts']} succeeded; TTFT median={s['ttft_s']['median']} s; req/s={s['requests_per_second']:.3f}", flush=True)
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+            print(f"{ep['name']} c={concurrency}: {s['successes']}/{s['attempts']} visible; "
+                  f"natural={s['natural_stops']}, truncated={s['truncated']}; "
+                  f"TTFT={s['ttft_s']['median']} s; req/s={s['requests_per_second']:.3f}; "
+                  f"errors={s['error_counts']}; skipped={case['skipped_requests']}", flush=True)
+            if case['stop_reason']:
+                reason = 'circuit_open_' + case['stop_reason']
+            save()
+    save()
+    if args.html:
+        from .report import write_html
+        write_html([report], args.html)
+        print(f"HTML: {args.html}")
     print(f'Report: {output}')
-    return int(any(c['summary']['failures'] for c in report['cases']))
+    return int(bool(report['skipped_cases']) or any(c['summary']['failures'] or c['stop_reason'] or
+               c['summary']['natural_stops'] != c['summary']['attempts'] for c in report['cases']))
