@@ -6,7 +6,7 @@ from hashlib import sha256
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
-from .cli import NoRedirect
+from .client import NoRedirect
 
 GAUGES = ("engine_ready", "server_start_time_seconds", "max_concurrency",
           "max_context_tokens", "spec_decode_draft_window", "requests_running",
