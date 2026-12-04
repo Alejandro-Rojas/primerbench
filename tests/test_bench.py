@@ -13,6 +13,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if self.path == '/health':
+            body = {'status': 'ok'}
+        elif self.path == '/v1/models':
+            body = {'data': [{'id': 'ok'}]}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         model = data['model']
@@ -28,10 +41,12 @@ class Handler(BaseHTTPRequestHandler):
         chunks = [{'choices': [{'delta': {'role': 'assistant'}}]},
                   {'choices': [{'delta': {'reasoning_content': 'hidden'}}]},
                   {'choices': [{'delta': {'content': 'Hello'}}]}]
+        if model == 'reasoning-only':
+            chunks = chunks[:2]
         if model != 'truncated':
-            chunks.append({'choices': [{'delta': {}, 'finish_reason': 'stop'}]})
+            chunks.append({'choices': [{'delta': {}, 'finish_reason': 'length' if model in ('length', 'reasoning-only') else 'stop'}]})
             if model != 'no-usage':
-                chunks.append({'choices': [], 'usage': {'completion_tokens': 4, 'prompt_tokens': 8}})
+                chunks.append({'choices': [], 'usage': {'completion_tokens': 4, 'prompt_tokens': 8, 'completion_tokens_details': {'reasoning_tokens': 2}}})
         for chunk in chunks:
             self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
         if model != 'truncated':
@@ -84,7 +99,7 @@ class BenchTests(unittest.TestCase):
     def test_cli_redaction(self):
         with tempfile.TemporaryDirectory() as d:
             config, report = Path(d)/'config.json', Path(d)/'report.json'
-            config.write_text(json.dumps({'endpoints': [self.ep]}))
+            config.write_text(json.dumps({'endpoints': [{**self.ep, 'max_concurrency': 2}]}))
             self.assertEqual(main(['--config', str(config), '--requests', '2', '--concurrency', '1', '2', '--warmup', '0', '--prompt', 'private sample', '--output', str(report)]), 0)
             raw = report.read_text()
             self.assertNotIn(self.ep['base_url'], raw)
@@ -97,6 +112,45 @@ class BenchTests(unittest.TestCase):
             config.write_text(json.dumps({'endpoints': [{**self.ep, 'base_url': 'http://user:secret@localhost/v1'}]}))
             with self.assertRaises(ValueError):
                 load_config(config)
+
+    def test_reasoning_and_finish(self):
+        r = self.request('length')
+        self.assertTrue(r['ok'])
+        self.assertTrue(r['truncated'])
+        self.assertFalse(r['natural_stop'])
+        self.assertEqual(r['reasoning_tokens'], 2)
+        self.assertEqual(r['non_reasoning_tokens'], 2)
+        self.assertLessEqual(r['first_reasoning_s'], r['ttft_s'])
+        r = self.request('reasoning-only')
+        self.assertFalse(r['ok'])
+        self.assertTrue(r['stream_completed'])
+        self.assertTrue(r['truncated'])
+        self.assertEqual(r['error'], 'no_visible_output')
+
+    def test_discovery(self):
+        from primerbench.cli import preflight
+        ep = {**self.ep, 'model': 'auto'}
+        self.assertIsNone(preflight(ep, 3))
+        self.assertEqual(ep['model'], 'ok')
+        self.assertEqual(preflight({**ep, 'model': 'missing'}, 3), 'model_mismatch')
+
+    def test_circuit(self):
+        case = run_case({**self.ep, 'model': 'error'}, 'prompt', 10, 2, 10, 3, 0)
+        self.assertEqual(case['summary']['attempts'], 2)
+        self.assertEqual(case['skipped_requests'], 8)
+        self.assertEqual(case['stop_reason'], 'http_503')
+
+    def test_cap_and_html(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, report, html = (Path(d)/p for p in ('config.json', 'report.json', 'report.html'))
+            config.write_text(json.dumps({'endpoints': [{**self.ep, 'model': 'auto'}]}))
+            result = main(['--config', str(config), '--requests', '2', '--concurrency', '1', '2',
+                           '--warmup', '0', '--output', str(report), '--html', str(html)])
+            self.assertEqual(result, 1)
+            data = json.loads(report.read_text())
+            self.assertEqual(data['skipped_cases'][0]['reason'], 'concurrency_cap')
+            self.assertEqual(data['cases'][0]['summary']['natural_stops'], 2)
+            self.assertIn('PrimerBench', html.read_text())
 
     def test_empty_summary(self):
         self.assertIsNone(summary([], 1)['ttft_s']['p95'])
