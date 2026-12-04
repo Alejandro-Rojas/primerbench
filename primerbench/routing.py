@@ -37,7 +37,8 @@ def recommend(report,category,mode="strict",minimum_accuracy=1.0,minimum_tasks=2
             excluded.append({"endpoint":name,"reason":"below_accuracy_floor","accuracy":rate})
             continue
         candidates.append({"endpoint":name,"model":result["model"],"enable_thinking":result.get("enable_thinking"),
-                           "max_tokens":result.get("max_tokens"),"accuracy":rate,"tasks":len(rows),
+                           "max_tokens":result.get("max_tokens"),"model_revision":result.get("model_revision"),
+                           "engine_revision":result.get("engine_revision"),"accuracy":rate,"tasks":len(rows),
                            "median_latency_s":statistics.median(lat)})
     # Same suite/category and budget required; do not select across unequal budgets.
     budgets={c["max_tokens"] for c in candidates}
@@ -83,6 +84,9 @@ def main(argv=None):
             ep=next((e for e in load_config(args.config) if e["name"]==chosen["endpoint"]),None)
             if ep is None or ep["model"] not in (chosen["model"],"auto") or ep.get("enable_thinking")!=chosen["enable_thinking"]:
                 raise ValueError("Local endpoint does not match evaluated model/thinking configuration")
+            for field in ("model_revision","engine_revision"):
+                if ep.get(field)!=chosen.get(field):
+                    raise ValueError("Local endpoint revision differs from evaluation: "+field)
             if ep.get("max_tokens",chosen["max_tokens"])!=chosen["max_tokens"]:
                 raise ValueError("Local token budget differs from evaluation")
             reason=preflight(ep,args.timeout)
