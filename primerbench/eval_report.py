@@ -30,7 +30,10 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
 .pass{color:#86efac}.fail{color:#fbbf24}.skip{color:#a9bfd5}
 </style></head><body><main><p>PRIMERLINX LAB / MODEL EVALUATION</p><h1>Model evaluation leaderboard</h1>"""
     page += f"<p>Suite: {esc(report['suite'])} · {len(tasks)} tasks per endpoint · {esc(report['created_at'])}</p>"
-    page += "<p>Pass rate uses all selected tasks as denominator, including skipped and failed requests. This small strict-format suite is not a general intelligence benchmark. Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>"
+    page += ("<p>Strict pass rate uses all selected tasks as denominator, including skipped and failed requests. "
+             "Normalized scoring permits only one enclosing Markdown wrapper on math or JSON; it does not repair wrong answers. "
+             "Historical reports without normalized scores show unknown. This synthetic suite is not a general intelligence benchmark. "
+             "Compare model settings and token budgets before interpreting rankings.</p><div class='cards'>")
     for r in sorted(rows, key=lambda r: r["summary"]["pass_rate"] or 0, reverse=True):
         s = r["summary"]
         rate = s["pass_rate"]
@@ -38,27 +41,34 @@ td,th{padding:11px 14px;white-space:nowrap;text-align:left;border-bottom:1px sol
         latency = s["median_latency_s"]
         page += (f"<article class='card'><strong>{esc(r['endpoint'])}</strong><p>{esc(r['model'])}</p>"
                  f"<div class='score'>{percent(rate)}</div><div class='track'><div class='fill' style='width:{width:.3f}%'></div></div>"
-                 f"<p>{s['passed']}/{s['planned']} passed · {s['attempted']} attempted<br>"
+                 f"<p>Strict: {s['passed']}/{s['planned']} passed · {s['attempted']} attempted<br>"
+                 f"Normalized: {percent(s.get('normalized_pass_rate'))}<br>"
+                 f"Formatting-only recoveries: {esc(s.get('format_recovered', '—'))}<br>"
                  f"Budget: {esc(r['max_tokens'])} tokens · {'complete' if r.get('complete') else 'partial'}<br>"
                  f"Median attempted latency: {f'{latency:.3f} s' if latency is not None else '—'}</p></article>")
-    page += "</div><h2>Category scores</h2><div class='table'><table><thead><tr><th>Endpoint</th>"
+    page += "</div><h2>Category scores (strict / normalized)</h2><div class='table'><table><thead><tr><th>Endpoint</th>"
     page += "".join(f"<th>{esc(c)}</th>" for c in categories) + "<th>Overall</th></tr></thead><tbody>"
     for r in rows:
         s = r["summary"]
         page += f"<tr><td>{esc(r['endpoint'])}</td>"
         for c in categories:
             g = s["by_category"].get(c)
-            page += f"<td>{g['passed']}/{g['planned']}</td>" if g else "<td>—</td>"
-        page += f"<td>{s['passed']}/{s['planned']}</td></tr>"
+            page += (f"<td>{g['passed']}/{g['planned']} / {g.get('normalized_passed', '—')}"
+                     f"{('/' + str(g['planned'])) if 'normalized_passed' in g else ''}</td>") if g else "<td>—</td>"
+        page += (f"<td>{s['passed']}/{s['planned']} / {s.get('normalized_passed', '—')}"
+                 f"{('/' + str(s['planned'])) if 'normalized_passed' in s else ''}</td></tr>")
     page += "</tbody></table></div><h2>Task outcomes</h2><div class='table'><table><thead><tr><th>Task</th>"
     page += "".join(f"<th>{esc(r['endpoint'])}</th>" for r in rows) + "</tr></thead><tbody>"
     indexes = [{t["task_id"]: t for t in r["tasks"]} for r in rows]
     for task in tasks:
         page += f"<tr><td>{esc(task)}</td>"
         for index in indexes:
-            outcome = index.get(task, {}).get("outcome", "pending")
+            row = index.get(task, {})
+            outcome = row.get("outcome", "pending")
+            normalized = row.get("normalized_outcome")
             cls = "pass" if outcome == "pass" else "skip" if outcome in ("skipped", "pending") else "fail"
-            page += f"<td class='{cls}'>{esc(outcome)}</td>"
+            suffix = f" → {esc(normalized)}" if normalized is not None and normalized != outcome else ""
+            page += f"<td class='{cls}'>{esc(outcome)}{suffix}</td>"
         page += "</tr>"
     page += "</tbody></table></div><h2>Outcome counts</h2><div class='table'><table><thead><tr><th>Endpoint</th><th>Outcome</th><th>Count</th></tr></thead><tbody>"
     for r in rows:
