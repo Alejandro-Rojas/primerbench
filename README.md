@@ -67,11 +67,13 @@ Raw results remain local by default. Reports omit endpoint URLs, API keys, raw p
 
 - [x] Streaming HTTP/SSE client and visible-output timing
 - [x] Concurrent request scheduling and JSON reports
-- [x] Mock-server unit/integration tests (v0.1: 8 passed; expanded v0.2 suite)
-- [x] GitHub Actions test workflow included (not yet run on GitHub)
+- [x] 25 automated tests passed locally on the lab controller (v0.2)
+- [x] GitHub Actions test workflow included (remote status not yet verified)
 - [x] Initial NInfer and SGLang deployment experiments (see study)
 - [ ] Matched-model hardware comparisons
 - [x] Optional NVIDIA SMI telemetry collector (live sensor validation pending)
+- [x] Native NInfer HTTP engine metrics (validated on both RTX 5090 endpoints)
+- [ ] Native SGLang engine metrics
 - [ ] Tool-call correctness and structured-output evaluation
 - [x] Offline interactive HTML comparisons
 - [ ] Representative workload suites and repeat trials
