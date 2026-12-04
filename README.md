@@ -196,3 +196,16 @@ python3 -m primerbench --config config.gb10.local.json \
 ```
 
 Use matching workloads for performance comparison; older benchmark files cannot retroactively acquire engine metrics. Physical GPU sensors remain separate. Parser tests use synthetic Prometheus fixtures; the exact deployed SGLang version and live GB10 metric labels still need validation.
+
+
+### Strict compliance versus normalized correctness
+
+Evaluation reports now preserve the original strict outcome and also include a separate normalized outcome. Normalization version `markdown-wrapper-v1` accepts only a single enclosing Markdown bold wrapper around a canonical integer or a single enclosing fenced JSON block. It does not extract answers from prose, coerce JSON types, fix malformed JSON, or turn truncated or unsuccessful requests into passes. Tool and instruction grades are unchanged. Both scores use all planned tasks as the denominator. Historical reports without normalized outcomes display unknown rather than inventing a score. The evaluation JSON schema is now 2; generated output is still omitted unless explicitly captured for failures.
+
+The benchmark CLI prints endpoint preflight, warmup, metric collection, and individual completed request progress to stderr by default. Progress includes request latency, per-request completion throughput (when usage is available), elapsed time and a rough remaining estimate for the current case only. It is not a continuous token-level progress display. Use `--quiet-progress` for the original case-summary-only behavior. Requests are still executed in bounded batches with the existing concurrency caps and circuit breaker; endpoints are still sequential to preserve the default experiment design.
+
+```bash
+python3 -m primerbench.evaluate --config config.evaluation.local.json \
+  --suite core-v2 --category math json --capture-failures \
+  --output results/dual-scoring.json --html results/dual-scoring.html
+```
