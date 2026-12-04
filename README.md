@@ -305,6 +305,10 @@ python3 -m primerbench.evaluate --config config.evaluation.local.json \
 
 The first 20 questions are a deterministic smoke subset, not a representative full-test score. Omit `--limit` for the full split. Endpoint-specific max_tokens settings still override the CLI. New reports record canonical task fingerprints, source dataset hash (when applicable), tool/runtime provenance, optional operator-supplied `model_revision` and `engine_revision` strings, and benchmark experiment wall time. Older reports lack some fields; comparison reports warn where task fingerprints are unavailable.
 
+### Measured reasoning configuration study
+
+On the first 100 questions of GSM8K, enabling thinking on the same local Qwen 27B configuration raised strict end-to-end accuracy from 35% to 95%, while median latency increased from 0.138 s to 1.671 s. Four thinking-enabled requests exhausted their 2,048-token budget before returning a visible answer. See the [experiment methodology, measured results and limitations](docs/experiments/qwen-thinking-gsm8k.md).
+
 ### Developer validation
 
 ```bash
