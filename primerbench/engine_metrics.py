@@ -1,10 +1,12 @@
-"""Optional HTTP-only NInfer metrics snapshots. No SSH or exporter required."""
+"""Optional HTTP-only NInfer and SGLang metrics snapshots. No SSH or exporter required."""
 import math
 import os
+import re
+from hashlib import sha256
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
-from .cli import NoRedirect
+from .client import NoRedirect
 
 GAUGES = ("engine_ready", "server_start_time_seconds", "max_concurrency",
           "max_context_tokens", "spec_decode_draft_window", "requests_running",
@@ -39,6 +41,73 @@ def parse(text):
     return values
 
 
+
+# Keep SGLang's scheduler gauges distinct from NInfer counter-derived ratios.
+SGLANG_COUNTERS = ("prompt_tokens_total", "generation_tokens_total",
+                   "cached_tokens_total")
+SGLANG_GAUGES = ("num_running_reqs", "num_queue_reqs", "token_usage",
+                 "num_used_tokens", "cache_hit_rate", "gen_throughput")
+SGLANG_NAMES = set(SGLANG_COUNTERS + SGLANG_GAUGES)
+# Full metric name, optional Prometheus label block, numeric value, optional timestamp.
+# Quoted labels can contain spaces, escaped quotes, and closing braces.
+SGLANG_LINE = re.compile(
+    r'^sglang:([a-zA-Z_][a-zA-Z_0-9]*)(\{(?:[^"}]|"(?:\\.|[^"\\])*")*\})?'
+    r'\s+(\S+)(?:\s+[0-9]+)?\s*')
+
+
+def parse_sglang(text):
+    """Conservative single-series adapter; never silently sum ranks or label groups."""
+    values, series, ambiguous = {}, {}, set()
+    for line in text.splitlines():
+        match = SGLANG_LINE.fullmatch(line)
+        if not match:
+            continue
+        name, labels, raw = match.groups()
+        if name not in SGLANG_NAMES:
+            continue
+        # Performance requests use stream=True. Separate streaming counters
+        # from nonstreaming tool/evaluation traffic; keep other label groups
+        # ambiguous rather than summing across workers or engines.
+        if name in ("prompt_tokens_total", "generation_tokens_total") and labels:
+            pairs = re.findall(r'([a-zA-Z_][a-zA-Z_0-9]*)\s*=\s*"((?:\\.|[^"\\])*)"\s*(?:,|$)', labels[1:-1])
+            modes = [value for key, value in pairs if key == "is_streaming"]
+            if modes == ["false"]:
+                continue
+        if name in series:
+            ambiguous.add(name)
+            continue
+        series[name] = sha256((labels or "").encode()).hexdigest()
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if math.isfinite(value) and value >= 0 and (
+                name not in ("cache_hit_rate", "token_usage") or value <= 1):
+            values[name] = value
+    for name in ambiguous:
+        values.pop(name, None)
+        series.pop(name, None)
+    return values, series, sorted(ambiguous)
+
+
+def compare_sglang(before, after, result):
+    """Compare matching series; multiprocess exports may lack a reliable epoch."""
+    a, b = before["values"], after["values"]
+    if before.get("backend") != "sglang" or after.get("backend") != "sglang":
+        result["status"] = "backend_changed"
+        return result
+    sa, sb = before.get("series", {}), after.get("series", {})
+    common = [k for k in SGLANG_COUNTERS if k in a and k in b
+              and k in sa and k in sb and sa[k] == sb[k]]
+    if any(b[k] < a[k] for k in common):
+        result["status"] = "counter_reset"
+        return result
+    result["deltas"] = {k: b[k] - a[k] for k in common}
+    # No server lifecycle identity is assumed from Python process metrics.
+    result["status"] = "monotonic_epoch_unverified" if common else "no_counter_pairs"
+    return result
+
+
 def snapshot(endpoint, timeout=5):
     from urllib.parse import urlsplit
     u = urlsplit(endpoint["base_url"])
@@ -55,8 +124,16 @@ def snapshot(endpoint, timeout=5):
             raw = response.read(2_000_001)
         if len(raw) > 2_000_000:
             return {"at": at, "error": "metrics_too_large", "values": {}}
-        values = parse(raw.decode("utf-8"))
-        return {"at": at, "error": None if values else "no_supported_metrics", "values": values}
+        body = raw.decode("utf-8")
+        values = parse(body)
+        if values:
+            return {"at": at, "backend": "ninfer", "error": None, "values": values}
+        values, series, ambiguous = parse_sglang(body)
+        if series or ambiguous:
+            return {"at": at, "backend": "sglang", "values": values,
+                    "series": series, "ambiguous": ambiguous,
+                    "error": None if values else "no_unambiguous_metrics"}
+        return {"at": at, "error": "no_supported_metrics", "values": {}}
     except HTTPError as exc:
         code = exc.code
         exc.close()
@@ -72,6 +149,8 @@ def compare(before, after):
               "cache_ratio": None, "draft_acceptance_ratio": None, "status": "unavailable"}
     if before.get("error") or after.get("error"):
         return result
+    if before.get("backend") == "sglang" or after.get("backend") == "sglang":
+        return compare_sglang(before, after, result)
     if ("server_start_time_seconds" not in a or "server_start_time_seconds" not in b):
         result["status"] = "server_epoch_unknown"
         return result
