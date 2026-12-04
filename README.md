@@ -334,3 +334,17 @@ docker run --rm --entrypoint python primerbench:0.4.0rc1 -m primerbench.evaluate
 For actual inference runs, mount a trusted local config read-only and a writable results directory, ensure the container can reach the configured endpoint addresses, and pass API keys through environment variables. The image runs as UID/GID 10001; ensure mounted output directory permissions allow that identity to write. Networking from Docker Desktop differs from native Linux, so verify endpoint connectivity first. The container is for CLI use; continue running the unauthenticated local dashboard directly on the host. Do not expose it on a public interface.
 
 Release candidate only: merge and tag a stable release after the test, live smoke, security and image-build gates in the architecture document pass.
+
+
+### Failure diagnostics and historical report rendering
+
+The offline evaluation report and local history API derive failure categories from recorded outcomes, finish reasons, visible TTFT and token usage. These diagnostics do not alter strict or normalized grades. In particular, `reasoning_budget_exhausted` requires a length stop, no visible answer, and reported reasoning tokens equal to the entire consumed completion budget. If token usage is missing or insufficient to establish the cause, the report uses a less specific category. Other categories distinguish formatting recoveries, incorrect answers, token-limit truncation, protocol errors and transport/HTTP errors.
+
+Regenerate an HTML report from existing local JSON without contacting an inference endpoint:
+
+```bash
+python3 -m primerbench.eval_report results/gsm8k-thinking-100.json \
+  --output results/gsm8k-thinking-100-diagnostics.html
+```
+
+The local dashboard derives the same diagnostics from archived task metadata. The source JSON and SQLite history are unchanged; historical scores retain their original meaning.
