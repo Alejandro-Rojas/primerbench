@@ -30,6 +30,9 @@ def fmt(value, digits=3):
 
 
 def count(value):
+    """Render integral counts consistently, including Prometheus floats."""
+    if type(value) is float and math.isfinite(value) and value.is_integer():
+        return str(int(value))
     return "—" if value is None else str(value)
 
 
