@@ -84,6 +84,21 @@ def evaluate_endpoint(endpoint, tasks, max_tokens, timeout, on_result=None, capt
             "summary": summarize(rows), "tasks": rows}
 
 
+def select_tasks(source, categories=None, limit=None, per_category=None):
+    """Select a deterministic subset, preserving suite order and task IDs."""
+    tasks = [t for t in source if not categories or t["category"] in categories]
+    if per_category is not None:
+        counts = {}
+        selected = []
+        for task in tasks:
+            category = task["category"]
+            if counts.get(category, 0) < per_category:
+                selected.append(task)
+                counts[category] = counts.get(category, 0) + 1
+        tasks = selected
+    return tasks[:limit] if limit is not None else tasks
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
@@ -91,7 +106,9 @@ def main(argv=None):
     parser.add_argument("--dataset", help="Verified original GSM8K test.jsonl (required for gsm8k-number-v1)")
     parser.add_argument("--category", choices=["math", "json", "instruction", "tool", "sql", "python", "infra", "context"], nargs="+")
     parser.add_argument("--capture-failures", action="store_true", help="Opt in to local bounded failure output in JSON; review before sharing")
-    parser.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
+    limits = parser.add_mutually_exclusive_group()
+    limits.add_argument("--limit", type=int, help="Maximum tasks per endpoint (smoke runs)")
+    limits.add_argument("--per-category", type=int, help="Maximum tasks from each selected category")
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--output", default="results/evaluation.json")
@@ -100,7 +117,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.max_tokens <= 32768 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Invalid token budget or timeout")
-    if args.limit is not None and args.limit < 1:
+    if any(n is not None and n < 1 for n in (args.limit, args.per_category)):
         parser.error("Limit must be positive")
     output = Path(args.output)
     try:
@@ -111,11 +128,9 @@ def main(argv=None):
         source, dataset_sha = load_gsm8k(args.dataset) if args.dataset else (SUITES[args.suite], None)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         parser.error(f"Invalid configuration or dataset: {exc}")
-    tasks = [t for t in source if not args.category or t["category"] in args.category]
+    tasks = select_tasks(source, args.category, args.limit, args.per_category)
     if not tasks:
         parser.error("No tasks selected; use core-v2 for tools, core-v3 for SQL, core-v4 for Python/infra/context")
-    if args.limit:
-        tasks = tasks[:args.limit]
     report = {"schema_version": 2, "normalization": ("gsm8k-number-v1" if args.suite == GSM8K_SUITE else "markdown-wrapper-v4" if any(t["category"] in ("python", "infra") for t in tasks) else
                   "markdown-wrapper-v2" if any(t["category"] == "sql" for t in tasks) else "markdown-wrapper-v1"), "kind": "model_evaluation", "suite": args.suite, "capture_failures": args.capture_failures,
               "created_at": datetime.now(timezone.utc).isoformat(), "temperature": 0,

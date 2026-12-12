@@ -87,12 +87,15 @@ class DiagnosticTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     urlopen(Request(base+"/api/runs",headers={"Host":"example.invalid"}),timeout=5)
                 self.assertEqual(error.exception.code,403)
+                error.exception.close()
                 with self.assertRaises(HTTPError) as error:
                     urlopen(Request(base+"/api/runs",headers={"Origin":"https://example.invalid"}),timeout=5)
                 self.assertEqual(error.exception.code,403)
+                error.exception.close()
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base+"/api/runs/extra/"+run,timeout=5)
                 self.assertEqual(error.exception.code,400)
+                error.exception.close()
             finally:
                 server.shutdown()
                 thread.join(timeout=5)

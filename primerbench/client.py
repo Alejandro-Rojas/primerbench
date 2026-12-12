@@ -127,18 +127,45 @@ def benchmark_request(endpoint, prompt, max_tokens, timeout, *, capture_text=Fal
     return result
 
 
-def preflight(endpoint, timeout):
-    """Check advertised model and optional root health; do not save raw responses."""
+def _discovery_get(endpoint, timeout):
     headers = {}
     if endpoint.get('api_key_env'):
         headers['Authorization'] = 'Bearer ' + os.environ[endpoint['api_key_env']]
-    base = endpoint['base_url'].rstrip('/')
-    url = urlsplit(base)
-    root = f'{url.scheme}://{url.netloc}'
     opener = build_opener(NoRedirect())
+
     def get(target):
         return opener.open(Request(target, headers=headers), timeout=min(timeout, 10))
+    return get
+
+
+def discover_models(endpoint, timeout):
+    """List advertised IDs using a read-only request; return (IDs, error)."""
     try:
+        get = _discovery_get(endpoint, timeout)
+        with get(endpoint['base_url'].rstrip('/') + '/models') as response:
+            data = json.load(response)['data']
+        if not isinstance(data, list):
+            raise ValueError('Invalid model list')
+        models = [m['id'] for m in data]
+        if any(not isinstance(m, str) or not m.strip() for m in models):
+            raise ValueError('Invalid model ID')
+        return list(dict.fromkeys(models)), None
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        return [], f'discovery_http_{code}'
+    except (URLError, OSError, TimeoutError):
+        return [], 'preflight_transport_error'
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return [], 'invalid_model_discovery'
+
+
+def preflight(endpoint, timeout):
+    """Check advertised model and optional root health; do not save raw responses."""
+    try:
+        get = _discovery_get(endpoint, timeout)
+        url = urlsplit(endpoint['base_url'])
+        root = f'{url.scheme}://{url.netloc}'
         try:
             with get(root + '/health') as response:
                 if response.status != 200:
@@ -148,22 +175,17 @@ def preflight(endpoint, timeout):
             exc.close()
             if code not in (404, 405, 501):
                 return f'health_http_{code}'
-        with get(base + '/models') as response:
-            models = [m['id'] for m in json.load(response)['data']]
-        if endpoint['model'] == 'auto':
-            if len(models) != 1 or not isinstance(models[0], str):
-                return 'model_selection_required'
-            endpoint['model'] = models[0]
-        elif endpoint['model'] not in models:
-            return 'model_mismatch'
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        return f'discovery_http_{code}'
     except (URLError, OSError, TimeoutError):
         return 'preflight_transport_error'
     except (ValueError, TypeError, KeyError, AttributeError):
         return 'invalid_model_discovery'
+    models, error = discover_models(endpoint, timeout)
+    if error:
+        return error
+    if endpoint['model'] == 'auto':
+        if len(models) != 1:
+            return 'model_selection_required'
+        endpoint['model'] = models[0]
+    elif endpoint['model'] not in models:
+        return 'model_mismatch'
     return None
-
-
