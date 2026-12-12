@@ -32,6 +32,34 @@ python3 -m primerbench --config config.local.json --requests 20 \
 
 Use concurrency 1 first on busy inference servers. Increase load only when authorized and capacity permits. Endpoints and concurrency cases are tested sequentially; requests within each case execute in a bounded thread pool. Warm-up requests are excluded from measurements (their results are not included in reports).
 
+
+### Discover models and run profiles
+
+Set `"model": "auto"` for dynamic single-model endpoints. Explicit model IDs remain pinned and validated. Discovery queries only the configured `/v1/models` endpoints; it does not scan the network, send inference requests, change configs, or choose arbitrarily among multiple advertised models.
+
+```bash
+primerbench discover --config config.local.json
+primerbench run --profile smoke --config config.local.json --database results/primerbench.sqlite3
+primerbench run --profile quick --config config.local.json --engine-metrics --database results/primerbench.sqlite3
+primerbench run --profile standard --config config.local.json
+```
+
+| Profile | Measured performance requests per endpoint | Warmups | Core-v4 evaluation tasks per endpoint |
+| --- | ---: | ---: | ---: |
+| smoke | 2 | 0 | 8 (one per category) |
+| quick | 5 | 1 | 40 (five per category) |
+| standard | 20 | 2 | 160 (all tasks) |
+
+All profiles use sequential endpoints and concurrency one, with an additional performance preflight smoke request. They pin discovered IDs for both stages and revalidate those IDs before each stage. A failed discovery blocks the profile; a nonzero performance exit skips evaluation. Tool-call tests require compatible native tool parsing and may cause subsequent tasks to be skipped after a request error. Scores from different subsets are not equivalent. Model IDs do not prove model weights or serving settings are unchanged; avoid swapping deployments during runs. Update or omit stale operator-supplied revision metadata when using auto.
+
+Each run creates a new private directory under `results/` (or `--output-dir`) containing discovery JSON and performance/evaluation JSON and HTML as stages complete. Optional history storage uses the existing database format. Configs are not modified. Token budgets default to 2048, subject to existing per-endpoint overrides. Discovery output includes advertised model IDs; review before sharing.
+
+For a custom evaluation subset, use the existing evaluator with `--per-category`, for example:
+
+```bash
+primerbench-evaluate --config config.local.json --suite core-v4 --category sql python --per-category 5
+```
+
 ## Metrics
 
 | Metric | Meaning |
