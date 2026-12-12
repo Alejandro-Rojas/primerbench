@@ -78,6 +78,10 @@ def run_case(endpoint, prompt, requests, concurrency, max_tokens, timeout, warmu
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ('discover', 'run'):
+        from .profiles import discovery_main, profile_main
+        return (discovery_main if argv[0] == 'discover' else profile_main)(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
     parser.add_argument('--requests', type=int, default=10)
